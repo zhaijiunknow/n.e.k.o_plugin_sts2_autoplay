@@ -32,10 +32,12 @@ from .preference_extractors import STS2PreferenceExtractor
 from .preference_store import STS2PreferenceStore
 from .runtime_state import STS2RuntimeState
 from .service_danmaku import ServiceDanmakuMixin
+from .service_gameplay import ServiceGameplayMixin
 from .service_history import ServiceHistoryMixin
 from .service_host import ServiceHostMixin
 from .service_settings import ServiceSettingsMixin
 from .service_status import ServiceStatusMixin
+from .service_votes import ServiceVotesMixin
 from .situation_summary_engine import STS2SituationSummaryEngine
 from .snapshot_normalizer import normalize_actions, normalize_snapshot
 from .state_machine import STS2StateMachine, should_hold_for_orders
@@ -84,11 +86,12 @@ def _read_plugin_version(plugin_toml: Path | None = None) -> str:
 
 
 
-class STS2AutoplayService(ServiceSettingsMixin, ServiceHistoryMixin, ServiceHostMixin, ServiceDanmakuMixin, ServiceStatusMixin):
-    def __init__(self, logger: Any, status_reporter: Callable[[dict[str, Any]], None], frontend_notifier: Callable[..., Any] | None = None, *, sdk_bus: Any = None, sdk_ctx: Any = None, i18n: Any = None) -> None:
+class STS2AutoplayService(ServiceVotesMixin, ServiceGameplayMixin, ServiceSettingsMixin, ServiceHistoryMixin, ServiceHostMixin, ServiceDanmakuMixin, ServiceStatusMixin):
+    def __init__(self, logger: Any, status_reporter: Callable[[dict[str, Any]], None], frontend_notifier: Callable[..., Any] | None = None, *, sdk_bus: Any = None, sdk_ctx: Any = None, plugin_calls: Any = None, i18n: Any = None) -> None:
         self.logger = logger
         self._report_status = status_reporter
         self._frontend_notifier = frontend_notifier
+        self._plugin_calls = plugin_calls
         self._sdk_bus = sdk_bus
         self._sdk_ctx = sdk_ctx
         self._i18n = i18n
@@ -225,6 +228,7 @@ class STS2AutoplayService(ServiceSettingsMixin, ServiceHistoryMixin, ServiceHost
         self._catgirl_client: STS2TransportClient | None = None
         self._catgirl_base_url = ""
         self._instance_failures = 0
+        self._coop_gameplay_required = False
         # ★ 联机房间是否开着。供 `_is_coop_active()`（弹幕优先级 coop>autoplay>陪玩）判断。
         #   与 `active_instance` 互补：后者在"接管不了猫娘"时会停在 host 上，此处仍能记住开过房。
         self._coop_room_open = False
@@ -376,6 +380,7 @@ class STS2AutoplayService(ServiceSettingsMixin, ServiceHistoryMixin, ServiceHost
         组队大厅 → 选角色）mod 仍会自己做——那正是插件够不着的部分。
         """
         wanted = self._normalize_instance(target)
+        previous = self._client
         if wanted == self.INSTANCE_CATGIRL:
             if self._catgirl_client is None:
                 address = await self.resolve_catgirl_base_url()
@@ -383,12 +388,18 @@ class STS2AutoplayService(ServiceSettingsMixin, ServiceHistoryMixin, ServiceHost
                     return {"switched": False, "instance": self._state.active_instance, "reason": "catgirl_address_unknown"}
                 self._catgirl_client = self._build_client(address)
             self._client = self._catgirl_client
+            self._state.active_instance = wanted
+            if previous is not self._client:
+                self._clear_instance_gameplay_state()
             standdown = await self._push_driver_standdown(self._catgirl_client)
             await self.sync_map_policy_to_mod()
         else:
             if self._host_client is None:
                 self._host_client = self._build_client(self._host_base_url)
             self._client = self._host_client
+            self._state.active_instance = wanted
+            if previous is not self._client:
+                self._clear_instance_gameplay_state()
             await self.sync_map_policy_to_mod()
             standdown = {"applied": False}
         await self.sync_livestream_to_mod()
@@ -396,6 +407,7 @@ class STS2AutoplayService(ServiceSettingsMixin, ServiceHistoryMixin, ServiceHost
         self._state.active_instance = wanted
         self._state.catgirl_base_url = self._catgirl_base_url if wanted == self.INSTANCE_CATGIRL else ""
         self._instance_failures = 0
+        self._coop_gameplay_required = False
         self.logger.info(f"[sts2] active instance -> {wanted} ({reason or 'manual'})")
         self._emit_status()
         return {
@@ -418,7 +430,7 @@ class STS2AutoplayService(ServiceSettingsMixin, ServiceHistoryMixin, ServiceHost
         """开房成功后接管猫娘：等它那个进程起来，再切成活动实例。
 
         猫娘是 mod 拉起的**另一个游戏进程**，要冷启动十几秒，所以这里轮询等待而不是一次探测。
-        等不到就停在主机实例上（单人流程不受影响），并如实说明原因。
+        等不到就如实说明原因；联机游玩入口会重试猫娘，绝不转而控制主机。
         """
         address = await self.resolve_catgirl_base_url()
         if not address:
@@ -439,17 +451,18 @@ class STS2AutoplayService(ServiceSettingsMixin, ServiceHistoryMixin, ServiceHost
         return {"adopted": False, "reason": "catgirl_not_reachable", "base_url": address, "last_error": last_error}
 
     async def _note_transport_failure(self) -> None:
-        """活动实例读不通时的兜底：连续失败够多次就把活动实例退回主机，别把插件卡在死地址上。"""
+        """猫娘断线时保留目标，后续重试；绝不能转而给主机下动作。"""
         if self._state.active_instance != self.INSTANCE_CATGIRL:
             return
         self._instance_failures += 1
-        if self._instance_failures < 3:
-            return
-        self.logger.warning("[sts2] catgirl instance unreachable; falling back to the host instance")
-        await self.switch_active_instance(self.INSTANCE_HOST, reason="catgirl_unreachable")
+        if self._instance_failures == 3:
+            self.logger.warning("[sts2] 猫娘实例暂时不可达，等待重连；不会切回主机执行游玩指令")
 
     async def set_instance(self, instance: str) -> dict[str, Any]:
         """显式切活动实例（host / catgirl），供玩家或排障用。"""
+        if self._normalize_instance(instance) == self.INSTANCE_HOST:
+            # Explicit return to single-player; live co-op is rediscovered by gameplay entries.
+            self._coop_gameplay_required = False
         result = await self.switch_active_instance(instance, reason="explicit")
         message = (
             "好，我现在对着猫娘那个进程。" if result.get("instance") == self.INSTANCE_CATGIRL
@@ -508,12 +521,13 @@ class STS2AutoplayService(ServiceSettingsMixin, ServiceHistoryMixin, ServiceHost
         self.logger.info(f"[sts2] opened co-op room ({action})")
         # ★ 房间已开 ⇒ 记进联机状态，并立刻重判弹幕（coop 优先级高于陪玩）。
         self._coop_room_open = True
+        self._coop_gameplay_required = bool(host)
         self._apply_mode_danmaku_policy()
         result = await self._coop_opened_result(client=client, host=host, action=action)
         if host:
             # 房间是交给主机开的，而**要玩的是猫娘**。主机把猫娘进程拉起来之后，插件切过去接管，
             # 并让那个实例上 mod 自己的驱动停手（否则两个驱动抢着下同一个动作）。
-            # 等不到就停在主机实例上，不影响单人流程。
+            # 等不到时游玩入口只重试猫娘，不允许误控主机。
             result["catgirl_adoption"] = await self.adopt_coop_catgirl()
             if not result["catgirl_adoption"].get("adopted"):
                 result["message"] = result["summary"] = "房间已打开，但未成功接管猫娘实例。请检查猫娘窗口和端口，不要重复建房或在主机上开启自动游玩。"
@@ -627,7 +641,7 @@ class STS2AutoplayService(ServiceSettingsMixin, ServiceHistoryMixin, ServiceHost
         try:
             tick_result = await self._loop_runner.tick()
         except Exception:
-            # 活动实例读不通：连败若干次就退回主机，别把插件卡在一个死地址上。
+            # 猫娘暂时读不通时保留实例，禁止故障回退后误控主机。
             await self._note_transport_failure()
             raise
         self._instance_failures = 0
@@ -703,6 +717,8 @@ class STS2AutoplayService(ServiceSettingsMixin, ServiceHistoryMixin, ServiceHost
         if self._state.standby:
             message = self.t("autoplay.standby_blocked", default="当前处于 standby 模式，不执行动作。")
             return {"status": "idle", "message": message, "summary": message}
+        if self._client is not None:
+            await self._ensure_gameplay_client()
         was_running = self._state.autoplay_state == "running"
         snapshot = self._state.snapshot if isinstance(self._state.snapshot, dict) else {}
         if not force and self._should_hold_for_orders(snapshot):
@@ -752,10 +768,17 @@ class STS2AutoplayService(ServiceSettingsMixin, ServiceHistoryMixin, ServiceHost
             # 别静默空转：持续拿不到动作就记一次日志 + 写进状态 + 告诉本体（**不改 autoplay 意图**）。
             self._note_no_operation(snapshot)
             return {"status": "idle", "message": message, "summary": message}
-        if self._livestream.gate(
+        live_held = self._livestream.gate(
             snapshot, operation, force=force,
             speak=lambda text: self._push_proactive_to_host(text, kind="livestream_decision", priority=4),
-        ):
+        )
+        if operation is not None:
+            operation, vote_cancelled = await self._livestream_vote_step(snapshot, operation, held=live_held)
+            if vote_cancelled:
+                self._livestream.reset()
+                self._state.force_replan_requested = True
+                return {"status": "idle", "held": True, "summary": "局面或控制状态已变化，旧投票已取消。"}
+        if live_held:
             self._emit_status()
             return {"status": "idle", "held": True, "summary": "直播互动中，暂不执行选择。",
                     "livestream": self._livestream.status()}
@@ -1152,9 +1175,24 @@ class STS2AutoplayService(ServiceSettingsMixin, ServiceHistoryMixin, ServiceHost
         self._push_proactive_to_host(host_text, kind="stuck_alert", priority=8)
 
     async def execute_operation(self, operation: dict[str, Any] | None) -> dict[str, Any]:
+        previous = self._require_client()
+        client = await self._ensure_gameplay_client()
+        if client is not previous:
+            raise STS2TransportError("已切换到猫娘实例，旧主机操作已丢弃，请重新读取局面后执行。")
         snapshot = self._state.snapshot if isinstance(self._state.snapshot, dict) else {}
+        # Routing can await: a vote must still be authorized after that last await,
+        # not merely when its winner was counted.
+        if isinstance(operation, dict) and operation.get("source") == "livestream_vote":
+            if (not self._livestream.enabled or not self._livestream.vote_enabled
+                    or not self._livestream.key or self._livestream.votes.failed
+                    or operation.get("_vote_token") != self._livestream.votes.token
+                    or self._state.standby or self._state.autoplay_state != "running"
+                    or self._should_hold_for_orders(snapshot)):
+                return {"status": "idle", "held": True, "summary": "投票授权已失效，未执行旧选择。"}
         before_summary = self._summary_builder.build_snapshot_summary(snapshot) if snapshot else {}
-        client = self._require_client()
+        operation_client_id = operation.get("_instance_client_id", id(client)) if isinstance(operation, dict) else id(client)
+        if snapshot.get("_instance_client_id", id(client)) != id(client) or operation_client_id != id(client):
+            raise STS2TransportError("操作所属实例已变化，请重新读取局面后执行。")
         result = await self._action_engine.execute(client, snapshot, operation)
         # ★ t20/D9：派发前的药水数量（用于"派发了但没消耗"的可观测性判据）。
         potion_count_before = self._count_potions(snapshot)
@@ -1732,7 +1770,7 @@ class STS2AutoplayService(ServiceSettingsMixin, ServiceHistoryMixin, ServiceHost
         """
         result: dict[str, Any] = {"applied": False, "cleared": False}
         try:
-            client = self._require_client()
+            client = await self._ensure_gameplay_client()
         except Exception:
             return result
         try:
@@ -1777,6 +1815,10 @@ class STS2AutoplayService(ServiceSettingsMixin, ServiceHistoryMixin, ServiceHost
         """
         client = self._require_client()
         raw_state = await client.get_state()
+        gameplay_client = await self._ensure_gameplay_client(raw_state=raw_state)
+        if gameplay_client is not client:
+            client = gameplay_client
+            raw_state = await client.get_state()
         raw_actions = await client.get_available_actions()
         snapshot = normalize_snapshot(raw_state, raw_actions)
         classification = self._state_machine.classify(snapshot)
@@ -2037,7 +2079,7 @@ class STS2AutoplayService(ServiceSettingsMixin, ServiceHistoryMixin, ServiceHost
             self._mode_controller.normalize(self._state.control_mode), "auto"
         )
         try:
-            client = self._require_client()
+            client = await self._ensure_gameplay_client()
         except Exception:
             return {"applied": False, "mode": mapped}
         try:

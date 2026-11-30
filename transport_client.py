@@ -211,12 +211,13 @@ class STS2TransportClient:
         """
         return await self._request("GET", "/solver/plan", read_timeout=None)
 
-    async def get_policy_decision(self, obs_format: int) -> Dict[str, Any]:
+    async def get_policy_decision(self, obs_format: int | None = None) -> Dict[str, Any]:
         """当前界面给 AlphaDefect 网络的决策：候选列表 + 观测帧（GET /policy/decision）。
 
         `available=false` 时 `reason` 写明为什么不给（这一屏没有适配、不在出牌阶段……）。
         """
-        return await self._request("GET", f"/policy/decision?obs_format={int(obs_format)}")
+        path = "/policy/decision" if obs_format is None else f"/policy/decision?obs_format={int(obs_format)}"
+        return await self._request("GET", path)
 
     async def get_player_choices(self, since: int = 0) -> Dict[str, Any]:
         """玩家（或任何人）刚在游戏里做的选择（GET /choices?since=N，读自游戏自己的战斗历史与地图点历史）。

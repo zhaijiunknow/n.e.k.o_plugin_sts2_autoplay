@@ -213,7 +213,7 @@ class ServiceStatusMixin:
                 "host_digest": ("enabled",),
                 "run_reflection": ("enabled",),
                 "decision_engine": ("engine", "phase", "character", "detail"),
-                "livestream": ("enabled", "profile", "wait_scale", "waiting", "remaining_seconds"),
+                "livestream": ("enabled", "profile", "wait_scale", "waiting", "remaining_seconds", "vote_enabled", "vote"),
             }
             data = {section: {key: full[section][key] for key in keys if key in full[section]}
                     for section, keys in fields.items()}

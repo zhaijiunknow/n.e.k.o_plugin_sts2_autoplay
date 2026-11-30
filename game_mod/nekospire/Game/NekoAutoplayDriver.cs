@@ -212,7 +212,7 @@ namespace NekoComm.Game
             // Plugin /action calls are still allowed. Only this autonomous driver yields,
             // so speech/chat windows also work in the catgirl co-op process. Combat stays fast.
             if (NekoConfig.Current.livestream_enabled && !state.in_combat &&
-                state.screen is ("REWARD" or "CARD_SELECTION_REWARD" or "SHOP" or "SHOP_SHOW" or
+                state.screen is ("MAP" or "REWARD" or "CARD_SELECTION_REWARD" or "SHOP" or "SHOP_SHOW" or
                     "EVENT" or "REST" or "SELECTION" or "CARD_SELECTION" or "CARD_SELECTION_UNUSEFULL" or
                     "CARD_SELECTION_TRANSFORM" or "CARD_SELECTION_REMOVE" or "CARD_SELECTION_DELET" or
                     "BUNDLE_SELECTION" or "CAPSTONE_SELECTION" or "RELIC_SELECTION"))

@@ -225,8 +225,20 @@ class STS2LoopRunner:
             raw_state = await client.get_state()
         except Exception as exc:  # noqa: BLE001 — 任何 /state 失败都降级，不区分异常类型
             state_error = exc
+        route = getattr(self._service, "_ensure_gameplay_client", None)
+        if callable(route):
+            gameplay_client = await route(raw_state=raw_state)
+            if gameplay_client is not client:
+                client = gameplay_client
+                raw_state = {}
+                state_error = None
+                try:
+                    raw_state = await client.get_state()
+                except Exception as exc:
+                    state_error = exc
         raw_actions = await client.get_available_actions()
         snapshot = normalize_snapshot(raw_state, raw_actions)
+        snapshot["_instance_client_id"] = id(client)
         if snapshot.get("state_unavailable"):
             # ★ 可观测降级：绝不静默。附动作数，直接暴露"状态挂了但动作在"这一决定性事实。
             self._service.logger.warning(
@@ -383,6 +395,8 @@ class STS2LoopRunner:
                 # ★★★ t45：**单飞（single-flight）取计划** —— 不在搜索尚未返回时并发重复请求。
                 #   见 `_fetch_combat_plan_single_flight` 的注释（谁在并发、为什么）。
                 fetched = await self._fetch_combat_plan_single_flight(client)
+                if client is not self._service._require_client():
+                    raise RuntimeError("活动实例已变化，请重新读取局面")
                 if fetched and fetched.get("in_combat"):
                     # Only cache an actionable plan; otherwise leave it empty so the next tick retries.
                     solver_plan = fetched
@@ -609,6 +623,8 @@ class STS2LoopRunner:
             decision_engine["operation_source"] = source
             decision_engine["updated_at"] = time()
 
+        if planned_operation_dict is not None:
+            planned_operation_dict = {**planned_operation_dict, "_instance_client_id": id(client)}
         agent_operation = planned_operation_dict
 
         executable_operation = self._service._action_engine.validate({**snapshot, "action_registry": action_registry}, agent_operation)
@@ -650,6 +666,8 @@ class STS2LoopRunner:
             "companion_evaluation": companion_evaluation,
         }
 
+        if client is not self._service._require_client():
+            raise RuntimeError("活动实例已变化，请重新读取局面")
         return {
             "raw_state": raw_state,
             "raw_actions": raw_actions,
@@ -1305,7 +1323,8 @@ class STS2LoopRunner:
         """
         loop = asyncio.get_running_loop()
         inflight = self._solver_inflight
-        if inflight is not None and inflight.get("loop") is loop and not inflight["task"].done():
+        if (inflight is not None and inflight.get("loop") is loop
+                and inflight.get("client") is client and not inflight["task"].done()):
             self._solver_fetch_coalesced += 1
             self._log_solver_fetch_merged()
             # shield：合并者被取消（例如它自己的 tick 超时）不该把别人在等的那次搜索打断。
@@ -1313,7 +1332,8 @@ class STS2LoopRunner:
         lock = self._solver_fetch_lock_for_current_loop()
         async with lock:
             inflight = self._solver_inflight
-            if inflight is not None and inflight.get("loop") is loop and not inflight["task"].done():
+            if (inflight is not None and inflight.get("loop") is loop
+                and inflight.get("client") is client and not inflight["task"].done()):
                 self._solver_fetch_coalesced += 1
                 self._log_solver_fetch_merged()
                 return await asyncio.shield(inflight["task"])
@@ -1333,7 +1353,7 @@ class STS2LoopRunner:
                 return None
             # ★ 必须建 Task（而不是直接 await 协程）：只有 Task 能被第二个 await-er 复用。
             task = loop.create_task(plan_coro)
-            self._solver_inflight = {"loop": loop, "task": task}
+            self._solver_inflight = {"loop": loop, "task": task, "client": client}
             started = time()
             # ★★ t46：进入"等待求解器"。`/solver/plan` 不设读超时（见 transport_client 的
             #   `get_combat_plan`），所以这里可能等几十秒到几分钟；等待期间必须有状态与留痕，

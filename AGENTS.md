@@ -162,6 +162,7 @@ user's live install — only run it when asked.
   Source-inspection tests must read all relevant parts, not assume every method is in the facade.
 - `static/control_status.json` is generated on runtime status updates; it is not shipped.
   Periodic browser status reads use this snapshot, not new host `/runs` tasks.
-- Game artwork is optional under ignored `static/local-art/`, excluded from plugin packaging.
-  `tools/ui_smoke.py` deliberately serves it as missing to validate clean-install fallbacks.
+- UI artwork under `static/local-art/` is tracked and included in plugin packages (six portraits,
+  one backdrop, and sources.json); preserve the copyright notice in `static/assets/NOTICE.md`.
+  `tools/ui_smoke.py` checks bundled artwork by default; `--without-art` tests missing-image fallbacks.
 - See `docs/module-layout.md` and `docs/report-a1773-review.md` for boundaries and validation.

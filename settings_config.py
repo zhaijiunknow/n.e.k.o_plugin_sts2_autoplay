@@ -37,6 +37,7 @@ FIELDS = {
     "companion_push_probability": field("commentary", "陪伴点评概率", 0.2, "0～1；0 不进行随机点评，关键事件仍可能触发其他提示。", minimum=0, maximum=1),
     "autoplay_push_probability": field("commentary", "自动游玩点评概率", 0.35, "0～1；只影响随机点评，不影响自动操作。", minimum=0, maximum=1),
     "livestream_enabled": field("live", "启用直播模式", False, "延长战斗外选择并接入相关观众评论；不自动开播或连接直播间。"),
+    "livestream_vote_enabled": field("live", "弹幕投票控制", False, "需开启直播模式及自动游玩，并安装 NEKO Live 投票桥接。非战斗一人一票；无人／平票／连接异常交回 AI；联机只控制猫娘，跟随地图不投票。"),
     "livestream_profile": field("live", "直播玩法", "casual", "影响非战斗选牌与购物探索，不修改战斗求解器。", choices={"focused": "认真", "casual": "随性", "chaotic": "整活"}),
     "livestream_wait_scale": field("live", "等待时间倍率", 1, "选牌 / 锻造选牌 18 秒、商店 25 秒、事件 22 秒、休息 20 秒，乘以此倍率。", minimum=0.25, maximum=3),
     "run_reflection_enabled": field("records", "局末复盘讲解", True, "关闭只停止模型讲解，结构化历史和选择对照仍保留。"),

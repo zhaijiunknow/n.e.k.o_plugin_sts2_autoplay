@@ -3,6 +3,7 @@
 # 战斗外等待：选牌18s、商店25s、事件22s、休息20s、锻造选牌18s，乘以下面的倍率。
 # NEKO Live 需自行连接房间；语音使用宿主当前的 TTS 设置。
 livestream_enabled = false
+livestream_vote_enabled = false # 需配套 NEKO Live 弹幕桥接，非战斗一人一票
 livestream_profile = "casual" # focused认真 / casual随性 / chaotic整活（非战斗选牌／购物探索）
 livestream_wait_scale = 1.0
 
@@ -110,7 +111,7 @@ name = "尖塔2陪玩"
 description = "陪伴你在杀戮尖塔2（Slay the Spire 2）中游玩：自动出牌、局势点评与猫娘 LLM 实时解说（游戏内弹幕）。"
 short_description = "Slay the Spire 2 companion: autoplay, situation commentary, and live AI catgirl danmaku in-game."
 keywords = ["slay the spire", "杀戮尖塔", "陪玩", "autoplay", "companion", "sts2", "肉鸽", "卡牌"]
-version = "0.8.6"
+version = "0.8.7"
 entry = "plugin.plugins.sts2_autoplay:STS2AutoplayPlugin"
 
 # 默认语区**必须显式指定**。SDK 的 PluginI18n.t() 在不传 locale 时只按 default_locale 查表，

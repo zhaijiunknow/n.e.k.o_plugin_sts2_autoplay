@@ -37,6 +37,5 @@ static/policy_status.json
 tmp/
 tests/live_entry_smoke*.json
 
-# Optional user-extracted game art; never distribute.
-static/local-art/
+# UI portraits/backdrop in static/local-art are shipped with the plugin.
 static/control_status.json

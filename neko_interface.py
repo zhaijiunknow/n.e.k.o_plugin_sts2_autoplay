@@ -88,7 +88,7 @@ class STS2NekoInterface:
         """切换插件的"活动实例"：`host`（配置里的 base_url）或 `catgirl`（coop 里的猫娘进程）。
 
         一般是自动的——`sts2_open_coop_room(host=True)` 成功后会自己切到猫娘。这个入口用于
-        查看/覆盖：例如猫娘进程重启后地址没跟上，或你想强制回到主机侧。
+        排障或返回单人主机；若主机仍在联机，游玩入口会重新绑定猫娘。
         """
         result = await self._service.set_instance(instance)
         result["refreshed"] = await self._refresh_if_connected()
@@ -159,8 +159,8 @@ class STS2NekoInterface:
         子菜单/新建局（见 heuristic_planner 的 main_menu 分支已改为优先 continue_run）。这个入口
         给用户一个显式、可诊断的补救动作：不可用时直接报出当前界面与可用动作，而不是静默点错。
         """
-        client = self._service._require_client()
         await self._service.refresh_state()
+        client = self._service._require_client()
         snapshot = self._service._state.snapshot if isinstance(self._service._state.snapshot, dict) else {}
         screen = str(snapshot.get("screen") or "unknown")
         available = {
@@ -253,12 +253,14 @@ class STS2NekoInterface:
         return await self._service.execute_planned_operation()
 
     async def start_autoplay(self) -> dict[str, Any]:
+        await self._service._ensure_gameplay_client()
         return self._service.start_autoplay()
 
     async def pause_autoplay(self, reason: str = "user") -> dict[str, Any]:
         return self._service.pause_autoplay(reason=reason)
 
     async def resume_autoplay(self) -> dict[str, Any]:
+        await self._service._ensure_gameplay_client()
         return self._service.resume_autoplay()
 
     async def stop_autoplay(self, reason: str = "manual") -> dict[str, Any]:

@@ -47,6 +47,7 @@ class STS2AutoplayPlugin(NekoPluginBase):
             self._push_frontend_notification,
             sdk_bus=self.bus,
             sdk_ctx=self.ctx,
+            plugin_calls=self.plugins,
             i18n=self.i18n,
         )
 

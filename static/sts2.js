@@ -67,6 +67,23 @@ function paint(data) {
   if(data.livestream){
     const live=data.livestream;
     $('livestream-state').textContent=live.enabled?(live.waiting?`互动中 · 剩余 ${live.remaining_seconds} 秒`:'已开启'):'已关闭';
+    const vote=live.vote||{};
+    const voteBox=$('livestream-vote');
+    voteBox.replaceChildren();
+    const summary=document.createElement('p');
+    summary.textContent=!live.vote_enabled?'弹幕投票：关闭（可在参数配置开启）':
+      !live.enabled?'弹幕投票：等待开启直播模式':`弹幕投票：${vote.reason||'等待非战斗选择'} · ${vote.total||0} 票`;
+    voteBox.append(summary);
+    if(vote.active){
+      const command=document.createElement('p');
+      command.textContent=`发送：投票 ${vote.token} 编号 · 一人一票 · 平票交回 AI`;
+      voteBox.append(command);
+      for(const option of vote.options||[]){
+        const row=document.createElement('p');
+        row.textContent=`${option.number}. ${option.label} — ${option.votes} 票`;
+        voteBox.append(row);
+      }
+    }
     if(!liveDirty){
       $('livestream-enabled').value=String(live.enabled);
       $('livestream-profile').value=live.profile;

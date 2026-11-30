@@ -208,8 +208,8 @@ def test_adoption_without_an_address_does_not_switch() -> None:
 
 
 @pytest.mark.unit
-def test_repeated_failures_fall_back_to_the_host() -> None:
-    """插件不能卡在一个死地址上：连败三次就退回主机。"""
+def test_repeated_failures_never_fall_back_to_the_host() -> None:
+    """猫娘掉线不能把玩家主机当成自动游玩的兜底目标。"""
     service = _service()
     asyncio.run(service.switch_active_instance("catgirl"))
     assert service._state.active_instance == "catgirl"
@@ -219,7 +219,8 @@ def test_repeated_failures_fall_back_to_the_host() -> None:
     assert service._state.active_instance == "catgirl", "还没到阈值就不该切"
 
     asyncio.run(service._note_transport_failure())
-    assert service._state.active_instance == "host", "到阈值必须退回主机"
+    assert service._state.active_instance == "catgirl", "到阈值也不能误控主机"
+    assert service._client is service._catgirl_client
 
 
 @pytest.mark.unit

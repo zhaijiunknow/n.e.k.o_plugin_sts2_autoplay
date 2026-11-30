@@ -55,11 +55,30 @@ def test_controller_dom_targets_exist(name):
     assert targets <= set(page.ids), targets - set(page.ids)
 
 
-def test_game_art_is_optional_and_excluded_from_distribution():
-    config = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert '"local-art"' in config
-    assert "static/local-art/" in (ROOT / ".gitignore").read_text(encoding="utf-8")
-    assert not list((STATIC / "assets").glob("*.webp"))
+def test_game_art_is_bundled_with_provenance():
+    from plugin.neko_plugin_cli.core.build_rules import load_build_rules, should_skip_path
+
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    rules = load_build_rules(config)
+    names = {f"{name}.webp" for name in ("ironclad", "silent", "defect", "regent", "necrobinder", "fool")}
+    names.add("spire-backdrop.webp")
+    art = STATIC / "local-art"
+    sources = json.loads((art / "sources.json").read_text(encoding="utf-8"))
+    assert set(sources) == names
+    for name in sorted(names):
+        data = (art / name).read_bytes()
+        assert data[:4] == b"RIFF" and data[8:12] == b"WEBP", name
+        assert int.from_bytes(data[4:8], "little") + 8 == len(data), name
+        assert sources[name].startswith(".godot/imported/"), name
+    for path in [*(art / name for name in names), art / "sources.json", STATIC / "assets" / "NOTICE.md"]:
+        relative = path.relative_to(ROOT)
+        assert not should_skip_path(relative, is_dir=False, rules=rules), relative
+        for parent in relative.parents:
+            assert not should_skip_path(parent, is_dir=True, rules=rules), parent
+    assert "Mega Crit" in (STATIC / "assets" / "NOTICE.md").read_text(encoding="utf-8")
+
+
+def test_game_art_still_has_accessible_missing_image_fallbacks():
     css = (STATIC / "ui.css").read_text(encoding="utf-8")
     assert "prefers-reduced-motion" in css
     assert "gradient" in css

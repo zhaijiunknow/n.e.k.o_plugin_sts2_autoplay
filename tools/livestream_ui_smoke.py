@@ -83,6 +83,12 @@ def main():
             live.update(waiting=True, remaining_seconds=12)
             page.locator('[data-entry="sts2_get_status"]').first.click()
             expect(page.locator("#livestream-state")).to_contain_text("12 秒")
+            live.update(vote_enabled=True, vote={"active":True,"token":"ABCDEF12","total":3,
+                        "reason":"投票中", "options":[{"number":1,"label":"<img src=x onerror=alert(1)>","votes":3}]})
+            page.locator('[data-entry="sts2_get_status"]').first.click()
+            expect(page.locator("#livestream-vote")).to_contain_text("投票 ABCDEF12 编号")
+            expect(page.locator("#livestream-vote")).to_contain_text("3 票")
+            assert page.locator("#livestream-vote img").count() == 0
             for width in (1440, 768, 390):
                 page.set_viewport_size({"width": width, "height": 1000})
                 page.locator("#livestream-form").scroll_into_view_if_needed()

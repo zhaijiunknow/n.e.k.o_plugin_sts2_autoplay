@@ -62,6 +62,7 @@ def fixtures():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--browser')
+    parser.add_argument('--without-art', action='store_true', help='Test missing-image fallbacks instead of bundled art')
     args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     server = ThreadingHTTPServer(('127.0.0.1', 0), partial(QuietHandler, directory=str(ROOT / 'static')))
@@ -126,8 +127,8 @@ def main():
                 send(dict(status='running'))
                 return
             send(dict(items=[dict(json=dict(data=tasks[task_id]))]) if path.endswith('/export') else dict(status='succeeded'))
-        elif path.startswith('/local-art/'):
-            send(dict(error='Optional artwork deliberately absent'), 404)
+        elif args.without_art and path.startswith('/local-art/'):
+            send(dict(error='Artwork deliberately absent for fallback test'), 404)
         elif path == '/control_status.json':
             send(dict(**status, updated_at=time.time() - mode.get('control_age', 0)))
         elif path == '/policy_status.json':
@@ -473,6 +474,8 @@ def main():
                     page.wait_for_timeout(150)
                     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), f'{name} overflows at {width}'
                     assert page.locator('img').evaluate_all('(imgs)=>imgs.every(img=>img.hidden || (img.complete && img.naturalWidth > 0))'), f'{name} missing artwork'
+                    if not args.without_art:
+                        assert page.locator('img').evaluate_all('(imgs)=>imgs.every(img=>img.complete && img.naturalWidth > 0)'), f'{name} bundled artwork failed to load'
                     if width != 768:
                         page.screenshot(path=str(OUT / f'{name}-{label}.png'), full_page=True)
             # Empty data and a fresh failure are distinct, not fake victories.

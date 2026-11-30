@@ -91,8 +91,8 @@ class ServiceSettingsMixin:
                 "restart_required": restart, "mod_sync": sync}
 
     async def set_livestream(self, patch: dict[str, Any]) -> dict[str, Any]:
-        self._livestream.configure(patch)
         self._cfg.update(patch)
+        self._livestream.configure(self._cfg)
         self._state.force_replan_requested = True
         sync = await self.sync_livestream_to_mod()
         self._emit_status()
