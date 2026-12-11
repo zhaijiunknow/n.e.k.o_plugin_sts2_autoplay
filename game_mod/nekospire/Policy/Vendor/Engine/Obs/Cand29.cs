@@ -467,7 +467,7 @@ public sealed partial class Observation
                     {
                         float sd = v, b2 = Math.Min(blk2, sd); blk2 -= b2; sd -= b2;
                         if (sd <= 0) continue;
-                        try { sd = (float)MegaCrit.Sts2.Core.Hooks.Hook.ModifyHpLost(RunSession.State, cs, f, (decimal)sd, ValueProp.Unpowered, me.Creature, null, MegaCrit.Sts2.Core.Hooks.HpLossHookPhase.All, out _); } catch { }
+                        try { sd = (float)NekoComm.Game.GameApiCompat.ModifyHpLost(RunSession.State, cs, f, (decimal)sd, ValueProp.Unpowered, me.Creature, null, MegaCrit.Sts2.Core.Hooks.HpLossHookPhase.All, out _); } catch { }
                         more += MathF.Floor(Math.Max(0, sd));
                     }
                     if (Math.Min(lost + more, ShellLeft(f)) >= f.CurrentHp) (skip = skip == null ? new List<Creature>() : skip.ToList()).Add(f);

@@ -383,7 +383,7 @@ scripts\Start-NekoCoop.ps1 -SkipHostLaunch -ClientAutoplays           # host 你
 
 ## 依赖与兼容性
 
-- 需要 **RitsuLib 0.6.11+**；当前适配《杀戮尖塔 2》0.113.x（net9.0 / C# 13）。
+- 需要 **RitsuLib 0.6.16+**；当前适配《杀戮尖塔 2》Beta v0.115.0（net9.0 / C# 13）。
 - 策略网络的词表与模型钉在上游为游戏 **v0.113.1** 发布的那一版。游戏更新后新增的卡牌/遗物会被编码成"未知"，网络仍能跑但对它们没有认识；要跟进需要上游发布新版本后更新 `policy_manifest.json` 并重新 vendor 编码器。
 - 搜索受思考时间上限（`solver_budget_seconds`，默认 12 秒，仅难局会用到）与节点/分支上限约束，展示的是预算内找到的最佳路线，不承诺数学意义全局最优；**不修改游戏 RNG**。
 - 求解器只支持**原版内容**：局面里出现第三方模组的卡牌/遗物/怪物/角色时它会明确拒绝（`in_combat=false` + 原因），不会带着不认识的内容硬算。多人（co-op）战斗只为**本地玩家**规划：人数带来的敌方生命/格挡缩放会算进去，队友不建模（计划按“队友不再行动”推演，warnings 里带 `multiplayer:teammates_not_modeled`，`coverage.risk=true`）。
@@ -734,7 +734,7 @@ locales_dir = "i18n"
 
 `/action` 里与策略网络配套的动作是 `policy_act`：带上 `/policy/decision` 返回的 `decision_id` 与候选下标，Mod 核对界面没变之后才执行。
 
-- **战斗求解器**（`Solver/`）：内嵌 **vendored CombatSolver 1.0.0 引擎**（上游 `main@1ca3d6ce`，HotKernel 纯值战斗内核 + HotSearch；另加 nekospire 自己的多人本地玩家补丁，不改上游），私有成员用 **GameRef 反射**（无 Krafs.Publicizer）。`Game/Sim/` 是一套独立重实现的确定性结算器，仅作回退（`SolverEnabled=false`）。
+- **战斗求解器**（`Solver/`）：内嵌 **vendored CombatSolver 1.1.1 引擎**（上游 `v1.1.1@4b70ef5f`，HotKernel 纯值战斗内核 + HotSearch；另加 nekospire 自己的多人本地玩家补丁，不改上游），私有成员用 **GameRef 反射**（无 Krafs.Publicizer）。`Game/Sim/` 是一套独立重实现的确定性结算器，仅作回退（`SolverEnabled=false`）。
   - vendor 边界、适配规则与再同步流程见 [`game_mod/nekospire/Solver/VENDORING.md`](game_mod/nekospire/Solver/VENDORING.md)；流水线脚本：`game_mod/scripts/vendor-combat-solver.py`（换入上游 + 私有访问改写）、`game_mod/scripts/build-errors.py`（编译错误汇总）、`game_mod/SolverSmoke/`（不启动游戏的离线冒烟）。
   - **行为验证状态**：Release 编译零错误 + SimTests 全通过 + 离线冒烟（用真实 `sts2.dll` 建真实战斗，经 `/solver/plan` 背后的同一入口求解并把计划打到实机战斗上）通过。游戏进程内：0.113.1 上模组正常加载，求解器 + 启发式在单人局里跑过一局（2026-11-24，打到第 33 层阵亡）。**真实联机**下的表现仍未验证，见 `VENDORING.md` 的"验证边界"一节。
 - **策略网络接口**（`Policy/`）：

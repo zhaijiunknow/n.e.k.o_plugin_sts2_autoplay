@@ -42,6 +42,83 @@
       "new": "NekoComm.Game.GameApiCompat.UpgradeInternal(copy);",
       "hits": 1,
       "why": "binary-compatible upgrade preview across game versions"
+    },
+    {
+      "file": "Engine/Obs/Cand29.cs",
+      "old": "MegaCrit.Sts2.Core.Hooks.Hook.ModifyHpLost(",
+      "new": "NekoComm.Game.GameApiCompat.ModifyHpLost(",
+      "hits": 1,
+      "why": "runtime-compatible HP-loss hook signature, preserving non-preview damage semantics"
+    },
+    {
+      "file": "Engine/Obs/Candidates.cs",
+      "old": "MegaCrit.Sts2.Core.Hooks.Hook.ModifyHpLost(",
+      "new": "NekoComm.Game.GameApiCompat.ModifyHpLost(",
+      "hits": 1,
+      "why": "runtime-compatible HP-loss hook signature, preserving non-preview damage semantics"
+    },
+    {
+      "file": "Engine/Obs/Characters/Defect.cs",
+      "old": "MegaCrit.Sts2.Core.Hooks.Hook.ModifyHpLost(",
+      "new": "NekoComm.Game.GameApiCompat.ModifyHpLost(",
+      "hits": 1,
+      "why": "runtime-compatible HP-loss hook signature, preserving non-preview damage semantics"
+    },
+    {
+      "file": "Engine/Obs/Characters/Defect29.cs",
+      "old": "MegaCrit.Sts2.Core.Hooks.Hook.ModifyHpLost(",
+      "new": "NekoComm.Game.GameApiCompat.ModifyHpLost(",
+      "hits": 1,
+      "why": "runtime-compatible HP-loss hook signature, preserving non-preview damage semantics"
+    },
+    {
+      "file": "Engine/Obs/Characters/Fool.cs",
+      "old": "MegaCrit.Sts2.Core.Hooks.Hook.ModifyHpLost(",
+      "new": "NekoComm.Game.GameApiCompat.ModifyHpLost(",
+      "hits": 1,
+      "why": "runtime-compatible HP-loss hook signature, preserving non-preview damage semantics"
+    },
+    {
+      "file": "Engine/Obs/Characters/Ironclad.cs",
+      "old": "MegaCrit.Sts2.Core.Hooks.Hook.ModifyHpLost(",
+      "new": "NekoComm.Game.GameApiCompat.ModifyHpLost(",
+      "hits": 1,
+      "why": "runtime-compatible HP-loss hook signature, preserving non-preview damage semantics"
+    },
+    {
+      "file": "Engine/Obs/Damage.cs",
+      "old": "MegaCrit.Sts2.Core.Hooks.Hook.ModifyHpLost(",
+      "new": "NekoComm.Game.GameApiCompat.ModifyHpLost(",
+      "hits": 2,
+      "why": "runtime-compatible HP-loss hook signature, preserving non-preview damage semantics"
+    },
+    {
+      "file": "Engine/Obs/Memo.cs",
+      "old": "MegaCrit.Sts2.Core.Commands.MelodyCmd.PlayedWahThisTurn(",
+      "new": "NekoComm.Game.GameApiCompat.HasWahMelody(",
+      "hits": 1,
+      "why": "use held melodies after a reset"
+    },
+    {
+      "file": "Engine/Obs/Memo.cs",
+      "old": "MegaCrit.Sts2.Core.Commands.MelodyCmd.PlayedChoThisTurn(",
+      "new": "NekoComm.Game.GameApiCompat.HasChoMelody(",
+      "hits": 1,
+      "why": "use held melodies after a reset"
+    },
+    {
+      "file": "Engine/Obs/Memo.cs",
+      "old": "MegaCrit.Sts2.Core.Commands.MelodyCmd.PlayedKiThisTurn(",
+      "new": "NekoComm.Game.GameApiCompat.HasKiMelody(",
+      "hits": 1,
+      "why": "use held melodies after a reset"
+    },
+    {
+      "file": "Engine/Obs/Characters/Fool.cs",
+      "old": "MegaCrit.Sts2.Core.Commands.MelodyCmd.MelodiesThisTurn(",
+      "new": "NekoComm.Game.GameApiCompat.MelodyCount(",
+      "hits": 1,
+      "why": "use held melody count after a reset"
     }
   ],
   "files": {
@@ -49,13 +126,13 @@
     "Engine/Compat/RngCompat.cs": "3bf888941de02dee670f951ef8b9fe3e449e2e4b598c411ffd4e3e76ee026399",
     "Engine/Decision.cs": "4b58ec2e183ecfe0a056f866489137f165a76638d7d6b1b50c1f592f6044702c",
     "Engine/Obs/Access.cs": "eea8bd8166baf702137c44a2ad9b1244b1a4bc78a25007f1dbb721588fd4f9f3",
-    "Engine/Obs/Cand29.cs": "1a39f86039cb47915ac1535195f8eb6c86060fc18728f0d649718272fc9d83e9",
-    "Engine/Obs/Candidates.cs": "11c77a9451a10e6ffd2a439d887fe461d6aa6c0d85d9a1b8a454b20482254480",
+    "Engine/Obs/Cand29.cs": "203e1feb6b236713aa4d3de017de8988eb9719407529297465c00841c643762e",
+    "Engine/Obs/Candidates.cs": "0274094245aa452c0b8acc8d31a78cda051228bcaf91db99aafd1c8a721b01db",
     "Engine/Obs/Cards.cs": "0b69eb46a6183e26230f6d4e88cb77cdc09ab0c22cb09db1d01664118cf898dc",
-    "Engine/Obs/Characters/Defect.cs": "38192caf355cfa0ad6c6313020cddd341248c1311502c0cae08924fd3fdf819f",
-    "Engine/Obs/Characters/Defect29.cs": "46817c564b829dbae28991a45a5a17eb0c6ed47956907c3f5831da12d87e6337",
-    "Engine/Obs/Characters/Fool.cs": "f8fab7789cec0e4e2364cab50dc1d2248a709068f290c5281532215d2045fb61",
-    "Engine/Obs/Characters/Ironclad.cs": "27bf56f3f922897cc4515f8933df602adb35f5845012eca2260bc56867a58e7a",
+    "Engine/Obs/Characters/Defect.cs": "14b605e9a5997ce4b32d21f75b8dec7653791d38afdf97df5b0efc9f1bfc177c",
+    "Engine/Obs/Characters/Defect29.cs": "fccf007c5d43c056be7262f091c79260f2430ea948d2ae6675bc80418ab38042",
+    "Engine/Obs/Characters/Fool.cs": "1529afd7ea2ef79d8d19f0ac898eb8dbb06260d5424144ea955183242a9c8d26",
+    "Engine/Obs/Characters/Ironclad.cs": "db5904cf7de38781ef9e172d42b5319f8d3667ac67d6770d0938142e0cdb201b",
     "Engine/Obs/Characters/Necrobinder.cs": "98cd599be34daa58aeab056114da2b5ebf921037d50ff65db6c240be4a954c41",
     "Engine/Obs/Characters/Regent.cs": "0760e6fb2f17df852b1a49e2249a0fe35cc969b8037a51c8a0c9527c19146b12",
     "Engine/Obs/Characters/Silent.cs": "1ba5256c0c01f59603355e8c8335bad2ddbe8face528506c4953acb48c0e8414",
@@ -64,7 +141,7 @@
     "Engine/Obs/CombatStats.cs": "d02a8f1742243dc47f1312314b57188e451b1e957398338fa88f405998e4d529",
     "Engine/Obs/Creatures.cs": "b27d548a0da4c802aac950b93ffaf12f7e33dd4591c736625c6f39c7dc16a108",
     "Engine/Obs/Creatures29.cs": "4b0d21e23f90b3475fdc5a11d98bcc560956cff6729b1f10a7ea9969336eab5a",
-    "Engine/Obs/Damage.cs": "360cfdb10e8e4e10200422444ef76904e09d133c586a60bbbacdd1dd2138fae5",
+    "Engine/Obs/Damage.cs": "934e6b101bb1fbaaaaf1f5c67f351cb832a30c7e8d589a7b48b2a1722831d41b",
     "Engine/Obs/EndTurn.cs": "e094351c86c944598df10510c379a32912907a29fb0c2d3e38a0d6f032252706",
     "Engine/Obs/EndTurn29.cs": "86f147e4c681b318414fb7fbcd8aa0f23ebf00fb8060845f923c4749c102208d",
     "Engine/Obs/Events.cs": "bdf1f4787f66faefbc9ab506016509c82db118bade6b45c830a912ee1fe02ffd",
@@ -74,7 +151,7 @@
     "Engine/Obs/Header.cs": "f077ff04145cba1748d1d91fac08d8dbbfc4b9b19529594afc8a01096a799644",
     "Engine/Obs/Knap29.cs": "e7b54f298c72d84aef161a9dd09dff44ca83b6891335141418bbaaa19b34fb81",
     "Engine/Obs/Map.cs": "a5b0952f518990a63a4d58d69f530bd94277277680c4321ec4fa5ee046891449",
-    "Engine/Obs/Memo.cs": "6c9c03d2b40066a02c27173d0779e8f5ba24a757eb06c8af7ee1fda1d7c59866",
+    "Engine/Obs/Memo.cs": "193058ae22cad31b5620f5058ac6503b480545dbdff9231ea47e2832accdcc8a",
     "Engine/Obs/Powers.cs": "9dd1c397877dacd68f931d88997728aba5ca285ff2b5568329c3dfa36d5efbd7",
     "Engine/Obs/Privileged.cs": "10f2810e429848273cc65d158bd6db0ffc4c5a9c8b7c85ca97021dbad71adc29",
     "Engine/Obs/RawPreview.cs": "f0312f65bb36d598d47b3f24ede8e488b01a5990f30d4fffa17f02f9a927e7a1",

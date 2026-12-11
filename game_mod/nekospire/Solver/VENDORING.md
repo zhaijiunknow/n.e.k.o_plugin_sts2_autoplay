@@ -15,42 +15,35 @@
 
 ---
 
-## 本地游戏 API 兼容（2026-11-26）
+## 本地游戏 API 兼容（2026-12-12）
 
-当前安装的游戏不再提供 `ArrowSlot.DestroyAfterImpaled`、`ArrowStatus.Destroyed`、
-`MelodyCmd.MelodyCardsPlayedThisTurn` 和 `FreeCardPower`。共享兼容层在
-`Game/GameApiCompat.cs`：按运行时能力保留旧版行为；无销毁机制时，根导入、Quietus
-模拟和策略候选的箭矢预测都不再设置销毁标记。旋律计数复用旧版的**已完成出牌**历史口径，
-按本地玩家与当前回合过滤，而非统计已开始但未完成的出牌。
-`CardModel.UpgradeInternal` 的无参数/可选 bool 参数签名也按运行时绑定，保持默认的非静默升级行为。
+当前目标为 Beta **v0.115.0**。求解器 1.1.1 已原生实现新的箭矢生命周期，
+旧版 ArrowDestroyBit 补丁已移除；多人本地玩家、敌人 HP/格挡缩放补丁保留。
+`Game/GameApiCompat*.cs` 通过缓存委托桥接策略编码器使用的游戏 API：
 
-求解器修改登记在 `vendor_local_patches.py`，策略编码器修改登记在
-`vendor-alphadefect.py`；生成目录不要手改。没有 CombatSolver 上游检出时，可以只重放
-新增本地补丁（先逐文件校验当前清单哈希，拒绝覆盖任何未知改动，不升级上游版本）：
+- `Hook.ModifyHpLost` 新增 timing，观测继续按实际伤害 `None` 口径计算；旧签名仍可绑定。
+- 愚者当前持有的旋律通过 `Has*Melody` / `MelodyCount` 获取，正确反映同回合丢失和重新获得。
+- 已完成旋律牌的历史计数与持有旋律分开；卡牌升级桥接保留默认非静默行为。
 
-```bash
-python game_mod/scripts/vendor-combat-solver.py --refresh-local-patches
-python game_mod/scripts/vendor-combat-solver.py --refresh-local-patches --apply
-```
-
-兼容层的两套最小 API fixture 检查（不依赖 Godot；不是实机验证）：
+策略权重及训练目录未更新，编码器仍固定 `f77831b6` 的 `game-v0.114.0`，仅追加接口适配。
+这不意味着 1.1.1 求解器整体支持旧游戏；旧版 fixture 只验证共享桥接层。
 
 ```bash
 dotnet run --project game_mod/GameApiCompatTests -c Release
 dotnet run --project game_mod/GameApiCompatTests -c Release -p:LegacyApi=true
+python game_mod/scripts/vendor-combat-solver.py --refresh-local-patches
 ```
 
-Python `tests/test_game_api_compat_patches.py` 校验补丁严格命中、可重放、幂等、清单哈希，
-以及箭矢销毁标记的所有模拟写入点都经过能力判断。`PolicyFidelity` 仍使用固定的旧版游戏
-检查观测帧不变；实机加载和当前游戏的战斗回放仍须另外验证。
+Python `tests/test_game_api_compat_patches.py` 校验严格命中、重放、幂等、清单哈希及新箭矢生命周期。
+无上游检出时 `--refresh-local-patches --apply` 只能重放已有清单上的补丁，不会升级引擎。
 
 ## 1. 上游与当前版本
 
 - 上游仓库：<https://github.com/Torch1230/CombatSolver>
 - 许可证：**MIT**（`Copyright (c) 2026 Torch1230 and contributors`；Random Foreseer 部分 `Copyright (c) 2026 hotwords123`）
-- **当前内嵌：上游 1.0.0，`main@1ca3d6ce`**（同步时尚未打标签、也未发布到创意工坊；工坊版本是 0.51.9）
+- **当前内嵌：上游 1.1.1，`v1.1.1@4b70ef5ff87470330bbbf91f0f97975ac019c5eb`**（2026-12-11 发布）
   **+ nekospire 自己的本地补丁**（不改上游，见第 1.1 节）
-- 适配游戏：《杀戮尖塔 2》0.113.x，RitsuLib ≥ 0.6.11
+- 适配游戏：《杀戮尖塔 2》Beta v0.115.0，RitsuLib ≥ 0.6.16（引用 API 家族 0.114.0）
 
 ### 1.0.0 是一次架构重写，不是版本递增
 
@@ -63,7 +56,7 @@ src 净减约 10 万行），换成：
 
 对本模组的直接后果：
 
-| | 0.50.1（旧） | 1.0.0（现在） |
+| | 0.50.1（旧） | 1.0.0 起（现架构） |
 |---|---|---|
 | 后台搜索碰不碰游戏对象 | 碰（克隆真实 Model 再模拟），所以要一批 Harmony 隔离补丁 | **不碰**，隔离补丁全部不再需要 |
 | 私有成员访问散在哪 | 40 个文件、226 处 | **只在主线程根导入层**：4 个文件、72 处 |
@@ -102,12 +95,12 @@ src 净减约 10 万行），换成：
 
 ## 2. 三层结构
 
-### 第 1 层：vendor 闭包（来自上游，83 个文件）
+### 第 1 层：vendor 闭包（来自上游，86 个文件）
 
 | 子树 | 文件数 | 说明 |
 |---|---:|---|
-| `HotKernel/` | 42 | 整棵取。`State/`、`Rules/`、`Sim/` 是纯值内核；`Import/` 是唯一读游戏对象的子层 |
-| `HotSearch/` | 11 | 整棵取 |
+| `HotKernel/` | 43 | 整棵取。`State/`、`Rules/`、`Sim/` 是纯值内核；`Import/` 是唯一读游戏对象的子层 |
+| `HotSearch/` | 13 | 整棵取 |
 | `Search/` | 17 | 整棵取（1.0.0 里已瘦身成对外 DTO 与策略合同：`CombatPlan`、`SearchPolicySnapshot`…） |
 | `Prediction/` | 4 | 整棵取 |
 | `Engine/` | 1 | 整棵取（只剩 `PredictionUnsupportedException`） |
@@ -134,7 +127,7 @@ src 净减约 10 万行），换成：
 
 1. **搜索策略照抄上游默认设置**（`SolverController.CaptureSearchPolicy` + 默认 `SolverSettingsData`：Medium 档、
    Smart 药水、进度优先的 Boss 策略、遗物策略开）。本模组只暴露一个旋钮：`NekoConfig.solver_budget_seconds`
-   → `MaxHardFightThinkSeconds`（难局自适应加深的墙钟上限，引擎钳到 1..15 秒）。
+   → `MaxCombatSolveSeconds`（引擎钳到 1..600 秒；插件配置默认 12 秒，接缝默认 4 秒，不继承上游 300 秒）。
 2. **药水**：旧接缝有一套自己的"损血 ≤ 8 就不用药，否则按药水数量逐级放开"的循环；1.0.0 把药水放进同一个
    目标函数里定价（`PotionHpThresholds`：按档位 9 / 14 / 18 点血才值得用一瓶），所以那套循环删掉了。
 3. **前置条件显式把关**：不在本地玩家出牌阶段时，`BuildPlanAsync` 直接返回 `in_combat=false` + 原因，
@@ -150,13 +143,13 @@ src 净减约 10 万行），换成：
 
 > Publicizer 的 `IgnoresAccessChecksTo("sts2")` 在 plain-SDK 插件模组下**不被 mod 加载器承认**（实测：直接 `ldfld` 一个私有字段仍然抛 `FieldAccessException`），RitsuLib 也不做运行时公开化。
 
-**后果**：上游每一处直连游戏私有成员的地方，都必须改写成 `GameRef` 反射调用。1.0.0 里这些访问全部落在
-主线程根导入层，共 **72 处、4 个文件**：
+**后果**：上游每一处直连游戏私有成员的地方，都必须改写成 `GameRef` 反射调用。1.1.1 里这些访问全部落在
+主线程根导入层，共 **84 处配方命中、4 个文件**：
 
 | 文件 | 改写 |
 |---|---|
-| `HotKernel/Import/HotRootBuilder.cs` | 48 处私有字段/属性 + 14 处 `GetInternalData<XPower.Data>()` |
-| `HotKernel/Import/HotImportSupport.cs` | 7 处私有字段 + RNG 状态改用公开的 `Rng.ToSerializable()` |
+| `HotKernel/Import/HotRootBuilder.cs` | 48 处私有字段/属性 + 2 处 Data 属性模式 + 11 处 Data 内联读取 + 3 处 Data 局部声明 + 11 处局部读取 |
+| `HotKernel/Import/HotImportSupport.cs` | 6 处私有字段 + RNG 状态改用公开的 `Rng.ToSerializable()` |
 | `HotKernel/Import/VanillaRootGate.cs` | 1 处 `GetInternalData` |
 | `Search/PotionRewardOutlook.cs` | 1 处私有属性模式 |
 

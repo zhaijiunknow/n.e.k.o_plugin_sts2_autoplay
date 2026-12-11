@@ -13,6 +13,7 @@ internal ref struct HotHookArgs
     public byte ActorSlot;
     public byte TargetSlot;
     public int CardIdx;
+    public ushort CardUid;
     public ushort CardDefId;
     public ushort PowerDefId;
     public int Amount;
@@ -39,5 +40,8 @@ internal ref struct HotHookArgs
     public int OrbValue;
     public int HealAmount;
     public int EtherealExhaustCount;
+    public uint EnemyParticipantMask;
     public HotCombatSide Side;
+    public byte GainedMelodyMask;           // AfterCardPlayed: 3-bit Wah(1<<0)/Cho(1<<1)/Ki(1<<2) mask gained at CardPlayStarted
+    public short AllMelodiesCompletion;     // AfterCardPlayed: MelodyResets index (0..31) if all 3 melodies held at CardPlayStarted; else -1
 }

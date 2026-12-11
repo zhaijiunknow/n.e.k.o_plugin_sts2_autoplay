@@ -35,10 +35,10 @@ namespace NekoComm.Game
         //   （`search_status=budget_exceeded`，见 CombatSolverFacade.MapStatus），
         //   而不是返回"没有计划" ⇒ 准入门槛照样通过，动作照常出。
         //
-        // ## 取值（CombatSolver 1.0.0 的自适应三段式搜索）
+        // ## 取值（CombatSolver 1.1.1 的自适应搜索）
         //   引擎先跑 Stage 1（束宽 96 / 15 万节点，普通回合到此为止）；只有"难打"的局面才继续
-        //   Stage 2/3 加深，加深的墙钟上限就是 `SearchPolicySnapshot.MaxHardFightThinkSeconds`
-        //   （上游默认 4 s，引擎自己钳到 1..15 s）。`NekoConfig.solver_budget_seconds`（默认 12 s）
+        //   Stage 2/3 加深，加深的墙钟上限就是 `SearchPolicySnapshot.MaxCombatSolveSeconds`
+        //   （上游默认 300 s，引擎钳到 1..600 s；本插件不继承 300 s 默认）。`NekoConfig.solver_budget_seconds`（默认 12 s）
         //   映射到这个上限 ⇒ 语义不变：它是"一次请求最多想多久"，不是"每次都想这么久"。
 
         /// <summary>按 `NekoConfig.solver_budget_seconds` 生成 facade 选项（难局加深的墙钟上限）。</summary>
@@ -46,7 +46,7 @@ namespace NekoComm.Game
         {
             SolverFacadeOptions defaults = SolverFacadeOptions.Default;
             double budgetSeconds = NekoConfig.Current.solver_budget_seconds;
-            // 0/负数/非有限值 ⇒ 显式不覆盖，保持上游默认（4 s）。
+            // 0/负数/非有限值 ⇒ 显式不覆盖，保持插件接缝默认（4 s）。
             if (double.IsNaN(budgetSeconds) || double.IsInfinity(budgetSeconds) || budgetSeconds <= 0)
                 return defaults;
             return new SolverFacadeOptions
@@ -134,6 +134,8 @@ namespace NekoComm.Game
         public int? target_index { get; init; }
         // 任意计划的卡牌选择（消耗 / 拉弃牌堆 / 生成到手 / 变换 / 弃牌 等）：solver 在这步选定的那张牌。
         // 插件在随后的选牌界面（combat_hand_select / card_select）里按它选。无选择为 null。
+        // Ordered multi-select targets; duplicates represent separate card instances.
+        public string[] choice_card_ids { get; init; } = Array.Empty<string>();
         public string? choice_card_id { get; init; }
         public string? choice_card_name { get; init; }
     }

@@ -1,5 +1,5 @@
 // Seam adapter between the N.E.K.O mod's HTTP contract (SolverPlanPayload) and the vendored CombatSolver
-// search brain (upstream 1.0.0: HotKernel pure-value combat kernel + HotSearch). The combat root is
+// search brain (upstream 1.1.1: HotKernel pure-value combat kernel + HotSearch). The combat root is
 // captured on the game thread (the only place that reads live game objects — private members go through
 // GameRef reflection), the search runs on a worker thread over value-type state only, and the resulting
 // SolverResult is mapped onto the payload. Recommendation only — never deploys.
@@ -142,8 +142,8 @@ internal static class CombatSolverFacade
             RelicTargets = RelicCounterCatalog.Capture(state, enabled: true, rules: Array.Empty<RelicCounterRule>()),
             GrowthOpportunityTargets = GrowthOpportunityPolicy.Capture(state),
             // Wall-clock ceiling for the adaptive Stage 2/3 deepening on hard fights; easy turns finish
-            // in Stage 1 well below it. The engine clamps this to 1..15 s.
-            MaxHardFightThinkSeconds = options.MaxThinkSeconds,
+            // in Stage 1 well below it. Keep the plugin budget rather than the upstream 300s default.
+            MaxCombatSolveSeconds = options.MaxThinkSeconds,
         };
     }
 
@@ -255,6 +255,7 @@ internal static class CombatSolverFacade
             card_id = a.Kind == PlanActionKind.UsePotion ? a.PotionId : a.CardId,
             card_name = a.Kind == PlanActionKind.UsePotion ? a.PotionTitle : a.CardTitle,
             target_index = a.TargetIndex >= 0 ? a.TargetIndex : null,
+            choice_card_ids = a.Choice?.Cards.Select(token => token.CardId).ToArray() ?? Array.Empty<string>(),
             choice_card_id = choice.Item1,
             choice_card_name = choice.Item2,
         };
@@ -432,7 +433,7 @@ internal sealed class SolverFacadeOptions
 
     /// <summary>Wall-clock ceiling (seconds) for the engine's adaptive hard-fight deepening. Engine
     /// default 4 s; the engine clamps to 1..15 s.</summary>
-    public double MaxThinkSeconds { get; init; } = SearchPolicySnapshot.DefaultMaxHardFightThinkSeconds;
+    public double MaxThinkSeconds { get; init; } = 4.0d;
 
     public int MaxDegreeOfParallelism { get; init; } = SolverWeights.DefaultSearchMaxDegreeOfParallelism;
 }

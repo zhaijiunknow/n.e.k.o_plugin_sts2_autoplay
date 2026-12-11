@@ -79,9 +79,15 @@ def test_policy_patches_replay_and_manifest_matches(monkeypatch):
     assert original == files
 
 
-def test_both_arrow_destroy_writers_are_capability_gated():
+def test_new_solver_uses_current_arrow_lifecycle_without_destroy_writers():
     text = (ROOT / "game_mod/nekospire/Solver/HotKernel/Sim/Content/HotFoolTarot.cs").read_text(encoding="utf-8")
-    lines = text.splitlines()
-    writes = [i for i, line in enumerate(lines) if "|= ArrowDestroyBit" in line]
-    assert len(writes) == 2
-    assert all("GameApiCompat.SupportsArrowDestruction" in lines[i - 1] for i in writes)
+    assert "ArrowDestroyBit" not in text
+    assert "ArrowStatus.Destroyed" not in text
+    assert "destroyAfterImpaled" not in text
+
+
+def test_solver_keeps_plugin_think_budget_after_upstream_rename():
+    text = (ROOT / "game_mod/nekospire/Solver/CombatSolverFacade.cs").read_text(encoding="utf-8")
+    assert "MaxCombatSolveSeconds = options.MaxThinkSeconds" in text
+    assert "MaxThinkSeconds { get; init; } = 4.0d" in text
+    assert "MaxHardFightThinkSeconds" not in text

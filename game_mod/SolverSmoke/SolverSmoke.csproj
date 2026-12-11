@@ -30,7 +30,7 @@
     <SteamRoot Condition="'$(SteamRoot)' == ''">$(MSBuildProgramFiles32)/Steam</SteamRoot>
     <Sts2DataDir Condition="'$(Sts2DataDir)' == ''">$(SteamRoot)/steamapps/common/Slay the Spire 2/data_sts2_windows_x86_64</Sts2DataDir>
     <RitsuWorkshopRoot Condition="'$(RitsuWorkshopRoot)' == ''">$(SteamRoot)/steamapps/workshop/content/2868840/3747602295</RitsuWorkshopRoot>
-    <RitsuLibReferenceTarget Condition="'$(RitsuLibReferenceTarget)' == ''">0.113.0</RitsuLibReferenceTarget>
+    <RitsuLibReferenceTarget Condition="'$(RitsuLibReferenceTarget)' == ''">0.114.0</RitsuLibReferenceTarget>
     <NekospireDll Condition="'$(NekospireDll)' == ''">$(MSBuildThisFileDirectory)../nekospire/bin/Release/net9.0/nekospire.dll</NekospireDll>
   </PropertyGroup>
 

@@ -51,37 +51,27 @@ LOCAL_PATCHES: dict[str, list[tuple[str, str]]] = {
 
     public bool IsDread => GameMode == GameMode.Dread;
 '''),
-        (r'''    public static HotCombatRulesSnapshot Capture(CombatState combat)
-        => Capture(combat.RunState, combat.Dominion?.Id.Entry);
-''', r'''    public static HotCombatRulesSnapshot Capture(CombatState combat)
-    {
-        HotCombatRulesSnapshot rules = Capture(combat.RunState, combat.Dominion?.Id.Entry);
+        (r'''        return Capture(run, combat.Dominion?.Id.Entry, hasMurderousModifier);
+''', r'''        HotCombatRulesSnapshot rules = Capture(run, combat.Dominion?.Id.Entry, hasMurderousModifier);
         int playerCount = combat.Players.Count;
         if (playerCount <= 1)
             return rules;
-        // Both vanilla call sites read the count from the combat/run player list and the scaling from
-        // the encounter + current act; neither changes during a combat.
         decimal scaling = MultiplayerScalingModel.GetMultiplayerScaling(
-            combat.Encounter, combat.RunState.CurrentActIndex);
+            combat.Encounter, run.CurrentActIndex);
         return rules with
         {
             PlayerCount = playerCount,
             MultiplayerHpScale = playerCount * scaling,
             MultiplayerEnemyBlockScale = playerCount <= 2 ? playerCount : playerCount * scaling,
         };
-    }
 '''),
-        (r'''    public void Append(StringBuilder text)
-        => text.Append(";combat_rules=").Append((int)GameMode).Append(',')
-            .Append(AscensionLevel).Append(',').Append(Ascensions).Append(',').Append(DominionId);
-''', r'''    public void Append(StringBuilder text)
-    {
-        text.Append(";combat_rules=").Append((int)GameMode).Append(',')
-            .Append(AscensionLevel).Append(',').Append(Ascensions).Append(',').Append(DominionId);
-        // Single-player text is unchanged so existing route caches and continuation stamps stay valid.
+        (r'''        if (HasMurderousModifier)
+            text.Append(",murderous");
+''', r'''        if (HasMurderousModifier)
+            text.Append(",murderous");
+        // Keep the upstream single-player stamp; distinguish local co-op search roots.
         if (IsMultiplayer)
             text.Append(",players=").Append(PlayerCount);
-    }
 '''),
     ],
     "HotKernel/Sim/HotCombatEngine.Damage.cs": [
@@ -196,37 +186,11 @@ LOCAL_PATCHES: dict[str, list[tuple[str, str]]] = {
 }
 
 
-# Optional game APIs removed after the pinned 0.113.1 engine. Keep every simulation writer of
-# ArrowDestroyBit gated as well as the importer: compiling against a numeric enum alone would
-# incorrectly destroy Quietus arrows on the installed game.
+# Upstream 1.1.1 models the new arrow lifecycle directly: the old destruction patches
+# are obsolete. Retain the binary-compatible UpgradeInternal bridge for offline tooling.
 LOCAL_PATCHES["HotKernel/Import/HotRootBuilder.cs"] = [
-    ("arrow.DestroyAfterImpaled ? 0x10 : 0",
-     "NekoComm.Game.GameApiCompat.ArrowDestroyAfterImpaled(arrow) ? 0x10 : 0"),
+    ("upgModel.UpgradeInternal();", "NekoComm.Game.GameApiCompat.UpgradeInternal(upgModel);"),
 ]
-LOCAL_PATCHES["HotKernel/Sim/Content/HotFoolTarot.cs"] = [
-    ("        if (destroyAfterImpaled)\n",
-     "        if (NekoComm.Game.GameApiCompat.SupportsArrowDestruction && destroyAfterImpaled)\n"),
-    ("            if (sourceCardDefId != 0 && HotCombatEngine.GetPowerAmountById(in s, rules, 0, HotPowerId.QuietusPower) > 0)",
-     "            if (NekoComm.Game.GameApiCompat.SupportsArrowDestruction && sourceCardDefId != 0 && HotCombatEngine.GetPowerAmountById(in s, rules, 0, HotPowerId.QuietusPower) > 0)"),
-    ("s.Fool.Arrows[arrowIdx] = PackArrow(ArrowStatus.Destroyed, destroyAfterImpaled: true, impaledEnemySlot: -1);",
-     "s.Fool.Arrows[arrowIdx] = PackArrow(NekoComm.Game.GameApiCompat.DestroyedArrowStatus, destroyAfterImpaled: true, impaledEnemySlot: -1);"),
-]
-# The assignment occurs twice; include its distinct following branch/return as the anchor.
-_assignment = LOCAL_PATCHES["HotKernel/Sim/Content/HotFoolTarot.cs"].pop()
-for _suffix in ("\n        }\n        else if (!aliveAfter)", "\n            return;"):
-    LOCAL_PATCHES["HotKernel/Sim/Content/HotFoolTarot.cs"].append(
-        (_assignment[0] + _suffix, _assignment[1] + _suffix))
-LOCAL_PATCHES["HotKernel/Sim/Content/HotFoolTarot.cs"] += [
-    ("GetArrowStatus(s.Fool.Arrows[arrowIdx]) != ArrowStatus.Destroyed",
-     "!NekoComm.Game.GameApiCompat.IsDestroyedArrow(GetArrowStatus(s.Fool.Arrows[arrowIdx]))"),
-    ("s.Fool.Arrows[a] = PackArrow(ArrowStatus.Destroyed, destroyAfterImpaled: true, impaledEnemySlot: -1);",
-     "s.Fool.Arrows[a] = PackArrow(NekoComm.Game.GameApiCompat.DestroyedArrowStatus, destroyAfterImpaled: true, impaledEnemySlot: -1);"),
-]
-
-
-# UpgradeInternal gained an optional bool parameter; source-compatible is not binary-compatible.
-LOCAL_PATCHES["HotKernel/Import/HotRootBuilder.cs"].append(
-    ("upgModel.UpgradeInternal();", "NekoComm.Game.GameApiCompat.UpgradeInternal(upgModel);"))
 LOCAL_PATCHES["Runtime/SolverDisplayNames.cs"] = [
     ("card.UpgradeInternal();", "NekoComm.Game.GameApiCompat.UpgradeInternal(card);"),
 ]

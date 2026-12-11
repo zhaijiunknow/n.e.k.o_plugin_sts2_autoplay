@@ -24,6 +24,8 @@ internal static class HotEndTurnRiskEvaluator
         HotParallelExpander.AssignDeterministicCardUids(ref state);
 
         int hpBefore = state.Player.CurrentHp;
+        int deathSaveCountBefore = state.DeathSaveUseCount;
+        int deathSaveHpBefore = state.DeathSaveRelicHpRestored + state.DeathSavePotionHpRestored;
         int hpLostBefore = state.Counters[(int)HotCounterSlot.PlayerCumulativeHpLost];
         string monsterMoves = DescribeActiveEnemyMoves(in state, rules);
 
@@ -37,6 +39,20 @@ internal static class HotEndTurnRiskEvaluator
                 PlanCardChoice choice = turnStartChoices[i];
                 if (choice.Timing is not (PlanChoiceTiming.PlayerTurnEnd or PlanChoiceTiming.EnemyTurn))
                     continue;
+
+                // STS2 v0.113.1 WellLaidPlansPower (StackType.Single, ShouldFlush => false) retains
+                // the whole hand without prompting a PlayerTurnEnd HandCard choice. Skip any legacy
+                // WellLaidPlans choice entries so they never shift scratch.ChoiceCursor for subsequent
+                // TurnEnd/EnemyTurn choices (while preserving AutoPostPlay Snap ApplyRetain choices).
+                if (choice.Timing == PlanChoiceTiming.PlayerTurnEnd
+                    && (string.Equals(choice.SourceId, "WELL_LAID_PLANS", StringComparison.Ordinal)
+                        || string.Equals(choice.SourceId, "WELL_LAID_PLANS_POWER", StringComparison.Ordinal)
+                        || (string.IsNullOrEmpty(choice.SourceId)
+                            && choice.Effect == PlanChoiceEffect.ApplyRetain
+                            && HotCombatEngine.GetPowerAmountById(in state, rules, ownerSlot: 0, HotPowerId.WellLaidPlansPower) > 0)))
+                {
+                    continue;
+                }
 
                 if (choice.Cards.Count == 0)
                 {
@@ -74,22 +90,6 @@ internal static class HotEndTurnRiskEvaluator
                     HotChoiceSelection resolved = ResolveChoiceToken(in state, cold, rules, kind, token);
                     choiceBuf[choiceCount++] = resolved;
                 }
-
-                // WellLaidPlans loops up to min(wlpAmt, eligibleHandCount) with minCount=0;
-                // when the plan retains fewer cards than both limits, append the None terminator
-                // that HotPlanMaterializer cleanly stripped for NativeChoiceRuntime.
-                if (choice.Effect == PlanChoiceEffect.ApplyRetain
-                    && kind == HotChoiceKind.HandCard
-                    && choiceCount < HotLimits.MaxChoicesPerAction)
-                {
-                    int wlpAmt = HotCombatEngine.GetPowerAmountById(in state, rules, ownerSlot: 0, HotPowerId.WellLaidPlansPower);
-                    if (choice.Cards.Count < wlpAmt)
-                    {
-                        int eligible = CountEligibleWellLaidPlansCards(in state);
-                        if (choice.Cards.Count < eligible)
-                            choiceBuf[choiceCount++] = new HotChoiceSelection(HotChoiceKind.None, 0, 0);
-                    }
-                }
             }
         }
 
@@ -109,7 +109,11 @@ internal static class HotEndTurnRiskEvaluator
             || (state.Player.Flags & HotCreatureFlags.Alive) == 0
             || hpAfter <= 0;
 
-        return new LiveEndTurnRiskProjection(hpBefore, hpAfter, hpLost, playerDead, monsterMoves);
+        return new LiveEndTurnRiskProjection(hpBefore, hpAfter, hpLost, playerDead, monsterMoves)
+        {
+            DeathSaveUseCount = state.DeathSaveUseCount - deathSaveCountBefore,
+            DeathSaveHpRestored = state.DeathSaveRelicHpRestored + state.DeathSavePotionHpRestored - deathSaveHpBefore,
+        };
     }
 
     private static string DescribeActiveEnemyMoves(in CombatHotState s, HotRules rules)
@@ -184,21 +188,5 @@ internal static class HotEndTurnRiskEvaluator
 
         ushort fallbackDefId = rules.FindCardDefId(token.CardId);
         return new HotChoiceSelection(kind, 0, fallbackDefId);
-    }
-
-    private static int CountEligibleWellLaidPlansCards(in CombatHotState s)
-    {
-        int eligible = 0;
-        int handCount = s.HandCount;
-        for (int i = 0; i < handCount; i++)
-        {
-            ref readonly HotCard card = ref s.Cards[i];
-            if ((card.Flags & HotCardFlags.SingleTurnRetain) == 0
-                && (card.LocalKeywordsMask & HotCardKeywordMask.Retain) == 0)
-            {
-                eligible++;
-            }
-        }
-        return eligible;
     }
 }

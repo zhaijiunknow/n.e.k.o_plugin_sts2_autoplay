@@ -14,7 +14,8 @@ internal sealed record HotCombatRulesSnapshot(
     GameMode GameMode,
     int AscensionLevel,
     ulong Ascensions,
-    string? DominionId)
+    string? DominionId,
+    bool HasMurderousModifier = false)
 {
     /// <summary>
     /// Number of players in the combat. The kernel simulates the LOCAL player only; teammates are not
@@ -47,16 +48,18 @@ internal sealed record HotCombatRulesSnapshot(
     public bool HasAscension(AscensionLevel level)
         => (Ascensions & (1UL << (int)level)) != 0;
 
-    public static HotCombatRulesSnapshot Capture(CombatState combat)
+    public static HotCombatRulesSnapshot Capture(CombatState combat, bool hasMurderousModifier = false)
     {
-        HotCombatRulesSnapshot rules = Capture(combat.RunState, combat.Dominion?.Id.Entry);
+        if (!NGame.IsMainThread())
+            throw new InvalidOperationException("Capture live run rules on the main thread.");
+        IRunState run = combat.RunState
+            ?? throw new InvalidOperationException("Combat has no RunState.");
+        HotCombatRulesSnapshot rules = Capture(run, combat.Dominion?.Id.Entry, hasMurderousModifier);
         int playerCount = combat.Players.Count;
         if (playerCount <= 1)
             return rules;
-        // Both vanilla call sites read the count from the combat/run player list and the scaling from
-        // the encounter + current act; neither changes during a combat.
         decimal scaling = MultiplayerScalingModel.GetMultiplayerScaling(
-            combat.Encounter, combat.RunState.CurrentActIndex);
+            combat.Encounter, run.CurrentActIndex);
         return rules with
         {
             PlayerCount = playerCount,
@@ -65,7 +68,7 @@ internal sealed record HotCombatRulesSnapshot(
         };
     }
 
-    internal static HotCombatRulesSnapshot Capture(IRunState run, string? dominionId)
+    internal static HotCombatRulesSnapshot Capture(IRunState run, string? dominionId, bool hasMurderousModifier = false)
     {
         if (!NGame.IsMainThread())
             throw new InvalidOperationException("Capture live run rules on the main thread.");
@@ -76,7 +79,7 @@ internal sealed record HotCombatRulesSnapshot(
             if (ascensions.HasLevel(level))
                 mask |= 1UL << (int)level;
         }
-        return new HotCombatRulesSnapshot(run.GameMode, run.AscensionLevel, mask, dominionId);
+        return new HotCombatRulesSnapshot(run.GameMode, run.AscensionLevel, mask, dominionId, hasMurderousModifier);
     }
 
     public bool Allows(CardModel card)
@@ -86,7 +89,9 @@ internal sealed record HotCombatRulesSnapshot(
     {
         text.Append(";combat_rules=").Append((int)GameMode).Append(',')
             .Append(AscensionLevel).Append(',').Append(Ascensions).Append(',').Append(DominionId);
-        // Single-player text is unchanged so existing route caches and continuation stamps stay valid.
+        if (HasMurderousModifier)
+            text.Append(",murderous");
+        // Keep the upstream single-player stamp; distinguish local co-op search roots.
         if (IsMultiplayer)
             text.Append(",players=").Append(PlayerCount);
     }

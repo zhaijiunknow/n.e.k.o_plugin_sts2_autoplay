@@ -3,8 +3,8 @@
   "generated_by": "game_mod/scripts/vendor-combat-solver.py",
   "upstream": {
     "repository": "https://github.com/Torch1230/CombatSolver",
-    "version": "1.0.0",
-    "commit": "1ca3d6ce",
+    "version": "1.1.1",
+    "commit": "4b70ef5ff87470330bbbf91f0f97975ac019c5eb",
     "license": "MIT",
     "holders": [
       "Copyright (c) 2026 Torch1230 and contributors",
@@ -12,17 +12,17 @@
     ]
   },
   "totals": {
-    "vendored_files": 83,
+    "vendored_files": 86,
     "by_subtree": {
       "Engine": 1,
-      "HotKernel": 42,
-      "HotSearch": 11,
+      "HotKernel": 43,
+      "HotSearch": 13,
       "Prediction": 4,
       "Runtime": 8,
       "Search": 17
     },
     "adapted_files": 4,
-    "private_access_rewrites": 72
+    "private_access_rewrites": 84
   },
   "preserved_local_files": [
     "Engine/Common/GameRef.cs"
@@ -35,14 +35,15 @@
   ],
   "adapted": {
     "HotKernel/Import/HotImportSupport.cs": {
-      "member": 7,
+      "member": 6,
       "rng": 1
     },
     "HotKernel/Import/HotRootBuilder.cs": {
+      "exact": 2,
       "member": 48,
-      "data_inline": 6,
-      "data_local_decl": 2,
-      "data_local_use": 6
+      "data_inline": 11,
+      "data_local_decl": 3,
+      "data_local_use": 11
     },
     "HotKernel/Import/VanillaRootGate.cs": {
       "data_inline": 1
@@ -52,9 +53,8 @@
     }
   },
   "local_patches": {
-    "HotKernel/Import/HotRootBuilder.cs": 2,
+    "HotKernel/Import/HotRootBuilder.cs": 1,
     "HotKernel/Rules/HotCombatRulesSnapshot.cs": 3,
-    "HotKernel/Sim/Content/HotFoolTarot.cs": 6,
     "HotKernel/Sim/Content/HotMonsters.cs": 4,
     "HotKernel/Sim/HotCombatEngine.Damage.cs": 2,
     "Runtime/BattleDamageTracker.cs": 1,
@@ -70,20 +70,20 @@
     },
     {
       "path": "HotKernel/Import/HotContinuationStamp.cs",
-      "lines": 1304,
-      "sha256": "915d3d6310a3830ca3801786b3a7ab8c84b1e48fe99b65a1b21682cb539f6e0b",
+      "lines": 1335,
+      "sha256": "9795d6aedd0fa0d5ba72cb2c95648ba6cb50175b40184aae9965972f324ac2e5",
       "verbatim": true
     },
     {
       "path": "HotKernel/Import/HotImportSupport.cs",
-      "lines": 313,
-      "sha256": "a5a7ee2a09a50ac7b65fcfe6cc9fd2d0051665a49614a722fcc801816892fd6a",
+      "lines": 311,
+      "sha256": "4dadeaa6bec3caa9feae8130401c1cdc9ede78879ea05692e547dff59910347a",
       "verbatim": false
     },
     {
       "path": "HotKernel/Import/HotRootBuilder.cs",
-      "lines": 3179,
-      "sha256": "74295bfb17c88d57e58a6df90e1e208c7493293cf44c8419234e95b0a0beebc4",
+      "lines": 4028,
+      "sha256": "01c290c8758113518308eb072e2b6a3feef1f25e6a5c67bba0f8676c6fef93d4",
       "verbatim": false
     },
     {
@@ -94,170 +94,176 @@
     },
     {
       "path": "HotKernel/Rules/HotCatalog.Cards.cs",
-      "lines": 1790,
-      "sha256": "59efd6e69cf9e6f5af776979e15bb17a6d1f564aae458572795b486f400c7086",
+      "lines": 1802,
+      "sha256": "866f6f862b1eeb67b74e64dcbfe845b247a97607b55d88b4a71528509cb846eb",
       "verbatim": true
     },
     {
       "path": "HotKernel/Rules/HotCatalog.Monsters.cs",
       "lines": 348,
-      "sha256": "9a8ca0aaf200d12db98fe8756bdba12926d885a842475fd7ce6a31d40c2f5e3c",
+      "sha256": "d319fdb72193a970d4d0f1bb43a916076a815fb5fe9c1343950bfec3fe62093b",
       "verbatim": true
     },
     {
       "path": "HotKernel/Rules/HotCatalog.Potions.cs",
       "lines": 228,
-      "sha256": "7ccac01affeee3e18301a9e1411a937a7246c13673a8ccccb870b55e98642506",
+      "sha256": "35a1c03c361d12c578bb17946710b525110c81c750e218d3b2cfcde9d5460482",
       "verbatim": true
     },
     {
       "path": "HotKernel/Rules/HotCatalog.Powers.cs",
       "lines": 355,
-      "sha256": "765098e32d252d7d53e485b7870ddb99edf1fd09db4e36ebc677d49d36366e4c",
+      "sha256": "f254d2743fb7505761a286cbcfd5c2598f6a2157c9bd5fde949771e8698baac8",
       "verbatim": true
     },
     {
       "path": "HotKernel/Rules/HotCatalog.Relics.cs",
-      "lines": 363,
-      "sha256": "84681edee549b7e633290237d354ff58cd8bdcbd60ff6a1ce71d51e923b3678b",
+      "lines": 368,
+      "sha256": "2e4d7fef376b23b8ca94c2613c371ddedab2a54546997cd49019f3b862e428d1",
       "verbatim": true
     },
     {
       "path": "HotKernel/Rules/HotCombatRulesSnapshot.cs",
-      "lines": 93,
-      "sha256": "bd0c6e043f7981da5e010eaa5f69e8236ba86bbbfa74eb6192d14a0842714bb4",
+      "lines": 98,
+      "sha256": "be2244b3a37417ae2682101dc90870e4a7f5bd5c04447fb875b0cf83254d202e",
       "verbatim": false
     },
     {
       "path": "HotKernel/Rules/HotDefinitions.cs",
-      "lines": 481,
-      "sha256": "254cd68985bd70a6c52996c046b62dce5c7aa4ce801df22e2d910975cf1b68a9",
+      "lines": 486,
+      "sha256": "82edc4bee76723214a37829e8939b6180039f7db5d67e6c397fb33a28a230001",
       "verbatim": true
     },
     {
       "path": "HotKernel/Rules/HotEnums.cs",
-      "lines": 1728,
-      "sha256": "1044fd666f31f0f063bc67eb6fb5ad78fef631eece7345efe3bb412371fa826f",
+      "lines": 1726,
+      "sha256": "5a383c54b1a0da6daabf9c4be575397d57485e2d7ae0982cacf7305d1d01cd63",
       "verbatim": true
     },
     {
       "path": "HotKernel/Rules/HotHookMask.cs",
-      "lines": 57,
-      "sha256": "7ad396ec3e9d156f61f5e8e71d3dbfd30edb29e81be2a2cf94f284537c5b283d",
+      "lines": 61,
+      "sha256": "1d5a9ebe9c04e8d901ce95aa77539bbfe834f42d7a8f23c8a70926aa0f061d51",
       "verbatim": true
     },
     {
       "path": "HotKernel/Rules/HotRules.cs",
-      "lines": 426,
-      "sha256": "236e73d227edce68a4f3014fdd29560f7fcd08c2cae404fc28c02a0b25b40c90",
+      "lines": 616,
+      "sha256": "cebcc6bc3b3a6d7aecf0e2aa18642ba80f9211b404b4c3a0eba951dc5f899c7c",
+      "verbatim": true
+    },
+    {
+      "path": "HotKernel/Rules/HotSubtreeReachability.cs",
+      "lines": 938,
+      "sha256": "1848484ce684b9f423a8c990f9abdfcf8f91199c621244b57bcd6b1e6b4acf49",
       "verbatim": true
     },
     {
       "path": "HotKernel/Sim/Content/HotFoolTarot.cs",
-      "lines": 2843,
-      "sha256": "cae886d989ce50b46fd92225daeed17f2c69e605b49d75658ae77c96d1ea20a6",
-      "verbatim": false
+      "lines": 3434,
+      "sha256": "c15c83a3ff6eaefc2bcd46f89e1709d9ed50556669665b60b2fc26509d0a176b",
+      "verbatim": true
     },
     {
       "path": "HotKernel/Sim/Content/HotMonsters.cs",
-      "lines": 4495,
-      "sha256": "879a98e3ac93fba838cde4deb3ec59afa86bf058d6ba5e8c55f752f849dfa195",
+      "lines": 4532,
+      "sha256": "467908be6fb739b04845411528f9721f96f2f51c2d2d41e71c3989160bbbecf4",
       "verbatim": false
     },
     {
       "path": "HotKernel/Sim/Content/HotPotions.cs",
-      "lines": 1016,
-      "sha256": "31fb60cfa369dc3f3aebdcaea7e35b1080f22b8f4a81bea8dabeb59825b5e1d9",
+      "lines": 1063,
+      "sha256": "fe7c62110fbb320401bb859f99a4cb07a04c15d4b870b402e0a02e18504aa799",
       "verbatim": true
     },
     {
       "path": "HotKernel/Sim/Content/HotRegentNecro.cs",
-      "lines": 3246,
-      "sha256": "a78841a9909c50c63ba595a9321dcf9fef86d1cfa35a238a9dfc5db03c0c9bb3",
+      "lines": 3315,
+      "sha256": "17a35eb73de0f32bc25290274322a0caab42da8343ac1f5f2d87fd561b9af823",
       "verbatim": true
     },
     {
       "path": "HotKernel/Sim/Content/HotRelics.cs",
-      "lines": 2600,
-      "sha256": "17f035d4cc50ba6d87a6415424914849ee6ff8a9bc7da5742159cdd5430e12dd",
+      "lines": 2921,
+      "sha256": "c7844e3d1144e6cd5007530fd299c01b889f30a1a413a5d8e96540b8bd6b9e4a",
       "verbatim": true
     },
     {
       "path": "HotKernel/Sim/HotCombatEngine.Bytecode.cs",
-      "lines": 659,
-      "sha256": "e12a7f15ae583e0c40feb38470d5d558d54d26e852f33eb927b367d104e6bfc8",
+      "lines": 706,
+      "sha256": "95e30a32d2513969ca5543d88d601065b706e8c51e25632af18ffa8cf689589e",
       "verbatim": true
     },
     {
       "path": "HotKernel/Sim/HotCombatEngine.CardPlay.cs",
-      "lines": 1454,
-      "sha256": "490289ad9d9392402767cb177e7431dc4b68d0cdda9809d1bcac13451156fbd3",
+      "lines": 1893,
+      "sha256": "fba9dcae73b615e11ddff115180c2b1db68a7b9dcae5e4646736dc5a54850c79",
       "verbatim": true
     },
     {
       "path": "HotKernel/Sim/HotCombatEngine.Cards.Core.cs",
-      "lines": 3115,
-      "sha256": "c10b7221340135dccd333e41de770609f0e04787bdf7e46a7ee38cdd3ec2e98a",
+      "lines": 3896,
+      "sha256": "734dce96f953b6730a8d7014c097188276e36f63eaa758358474403f5a512e7e",
       "verbatim": true
     },
     {
       "path": "HotKernel/Sim/HotCombatEngine.Choices.cs",
-      "lines": 556,
-      "sha256": "f4809d1dc9ace75e0cc0aff9ea277701604f85306d6b29a5e98cfc4b169d0169",
+      "lines": 803,
+      "sha256": "55159e4414678b7c7b56a4854052760512183dd917f47144b160e66133f00bab",
       "verbatim": true
     },
     {
       "path": "HotKernel/Sim/HotCombatEngine.Damage.cs",
-      "lines": 1892,
-      "sha256": "003590603cf6366dfa994944376616f4ad970ced4957679c198ad437340de7d7",
+      "lines": 2313,
+      "sha256": "a099e23c301f19ff59409d7e9828a8d238484cdcb89104de6276c1285c9b38da",
       "verbatim": false
     },
     {
       "path": "HotKernel/Sim/HotCombatEngine.Monsters.cs",
-      "lines": 591,
-      "sha256": "c3b0e11db1c9ccf8b2d18a4444e18f34c51f91db0f7b5feca7cbfc4ec9e40a40",
+      "lines": 629,
+      "sha256": "4dd728d778b5a1a0ce26d853580e40acf6309b13439d389037d7b34c67c86f9f",
       "verbatim": true
     },
     {
       "path": "HotKernel/Sim/HotCombatEngine.Orbs.cs",
-      "lines": 528,
-      "sha256": "8192a7fc6018e031aab4a7822fcee77284029949f4bd6fde421a4061bb2b424e",
+      "lines": 539,
+      "sha256": "84ce9d892dcc76efe446f621716150ad2dd255c28c5c23b28ab2c2f1e3feb37c",
       "verbatim": true
     },
     {
       "path": "HotKernel/Sim/HotCombatEngine.Powers.cs",
-      "lines": 3470,
-      "sha256": "e6a21fdc6ff94f8190e0a8ff0c62ffc5f69485caf071cb8b12b84bfd84f0803e",
+      "lines": 4248,
+      "sha256": "d6048e68377dc6030dc20fa7ef685e3ee34266cadefe7ed26d7e095c5c28bad5",
       "verbatim": true
     },
     {
       "path": "HotKernel/Sim/HotCombatEngine.Turn.cs",
-      "lines": 1256,
-      "sha256": "82e0f0edfecbeb69a16cd91ef4a25b13e5e651b2e372043baec13c1c161c8325",
+      "lines": 1739,
+      "sha256": "567d9f79d4260047048955af729340356fe8fdaa85fa266e81c94803c71a743e",
       "verbatim": true
     },
     {
       "path": "HotKernel/Sim/HotCombatEngine.cs",
-      "lines": 888,
-      "sha256": "254319f82e88dd76ee928f69d8a73b1afa32b63d3b369b42405da7e61a2c831c",
+      "lines": 1259,
+      "sha256": "8e7a5bda15d987e5418e2abf891d023eedf6c34e792ce8ff79487a54b33726c9",
       "verbatim": true
     },
     {
       "path": "HotKernel/Sim/HotCostModifiers.cs",
-      "lines": 696,
-      "sha256": "68aa6b5ae1ca11bc271d24516c3845521b925fa5a951569fb6d06c4ead41fb7c",
+      "lines": 779,
+      "sha256": "bd58c5808c3ccaea653493cf6322bcaccfc7b43f2debe5d45a9702ed0a3910a7",
       "verbatim": true
     },
     {
       "path": "HotKernel/Sim/HotHookArgs.cs",
-      "lines": 43,
-      "sha256": "7374db69de76dd9d90cb7c9b98c15c8d5567647e072a5c8bbccce45c37954d06",
+      "lines": 47,
+      "sha256": "e0443790a9eb8244e7ebe7c58479b13d8726f3647dbadbd74c75d6a1865f7d91",
       "verbatim": true
     },
     {
       "path": "HotKernel/Sim/HotPiles.cs",
-      "lines": 345,
-      "sha256": "8e95945ae299cad0792009d50719edc4e1720d48e8d82047233b3e6aa23194ec",
+      "lines": 384,
+      "sha256": "161e20716113912c2cab2ee97c96d4892b6b5609064ac66ddad43bdccb43916f",
       "verbatim": true
     },
     {
@@ -268,26 +274,26 @@
     },
     {
       "path": "HotKernel/State/CombatHotState.cs",
-      "lines": 166,
-      "sha256": "b010860bd04314fc65819e1d5ac42135a95808c6b74298a6587d8eee82ed5bfe",
+      "lines": 223,
+      "sha256": "f009e6644ad0ad639c1504b35fa410bf78ec1b9b64bc52d2a6ff878057c49023",
       "verbatim": true
     },
     {
       "path": "HotKernel/State/HotColdSidecar.cs",
-      "lines": 173,
-      "sha256": "0d45c82176c4e0a3ec9c3e15b16de810a9a170133315c53560e2d0c22f1dd860",
+      "lines": 288,
+      "sha256": "b56848d16d029f57365345428c8ea4143c5dce89618d9284f90047cb8f0ed98d",
       "verbatim": true
     },
     {
       "path": "HotKernel/State/HotExecScratch.cs",
-      "lines": 127,
-      "sha256": "600d44cc62a6c6873be86e3a3d34fec96d4b00d9ae7e51f2306dd5768cb82e02",
+      "lines": 182,
+      "sha256": "526624875c19bb9a7da074d1eeed7734d6bbbc5b2ac2b34a200bb383e18f8638",
       "verbatim": true
     },
     {
       "path": "HotKernel/State/HotHash.cs",
-      "lines": 153,
-      "sha256": "adabfc6a98eba38dfd7b4712551375c2426693a349f61b13f9cd3a1e68d19049",
+      "lines": 333,
+      "sha256": "1c14d848bd0d42707abae6957c90243626bbdcd892b8557851ca5a156fe1c7ae",
       "verbatim": true
     },
     {
@@ -298,92 +304,104 @@
     },
     {
       "path": "HotKernel/State/HotLimits.cs",
-      "lines": 163,
-      "sha256": "3716be0e10b1aee54424041e46958459f27b952bce47e4a6a20d74605b65e1a1",
+      "lines": 164,
+      "sha256": "061450e8006fe83b0f3ab464a0d38486beff316f2a89609d06c95756f54a7444",
       "verbatim": true
     },
     {
       "path": "HotKernel/State/HotStatePacker.cs",
-      "lines": 533,
-      "sha256": "8ca82139876586c73ec05d6d745391e40f49bd4399434ffe2df7edc7746482f0",
+      "lines": 640,
+      "sha256": "cbb759efd738903db669c28356c0b52c9e7875c3ad1d312b7b61183c9bbf3113",
       "verbatim": true
     },
     {
       "path": "HotKernel/State/HotStructs.cs",
-      "lines": 239,
-      "sha256": "1788227cba10198434b3ad270a19370a002d2e435f97b446062794a1e3bbbd5c",
+      "lines": 270,
+      "sha256": "9c3a6a4cac9072adfd7c50be7c69d4a95117058e25c38d980f54f982873b4c63",
       "verbatim": true
     },
     {
       "path": "HotKernel/State/PackedStateArena.cs",
-      "lines": 88,
-      "sha256": "ef38ab242e328ea4aa5d71c59cdfe975abdce88f3cb62a2dc550b97cfb3bedec",
+      "lines": 97,
+      "sha256": "c6ab1a74bda6a431edf2613def2d41293041530ae1e4e0a9e146874af57258de",
       "verbatim": true
     },
     {
       "path": "HotSearch/HotBeamRetention.cs",
-      "lines": 1027,
-      "sha256": "85427e1b8e7d306bc4df28ceedcf6234802b1cd4a151a0474aafb3aeb31e9817",
+      "lines": 3380,
+      "sha256": "0ec62708f46cdba7a810da1d0fadc9416f0643ba541665bc150fb6b104c44802",
       "verbatim": true
     },
     {
       "path": "HotSearch/HotEndTurnRiskEvaluator.cs",
-      "lines": 204,
-      "sha256": "97a540b82baa365853be110605138c4eafea98b1347335439f4b448e6f93707d",
+      "lines": 192,
+      "sha256": "5f0238a443a6f6f5f1a47481dfb481f37feb1b27426a9d7e3224c5d3dd01867a",
       "verbatim": true
     },
     {
       "path": "HotSearch/HotEvaluator.cs",
-      "lines": 1328,
-      "sha256": "c959d16e18a4372b0c4e6c0ee4341a9321cfacc274fbefbf9048bf3c099f7b53",
+      "lines": 4141,
+      "sha256": "7b812403d52f2b287c0c8a5732bb924620d7f9cb339bbf32ad1adeed6a143e4c",
+      "verbatim": true
+    },
+    {
+      "path": "HotSearch/HotForcedEndTurnBoundCache.cs",
+      "lines": 1107,
+      "sha256": "0407c02a399762bec3b139677d0556448b7eaa895da79562a4204757287506d1",
       "verbatim": true
     },
     {
       "path": "HotSearch/HotNodeArena.cs",
-      "lines": 280,
-      "sha256": "e96eaf7f8dfe6f3d0361174a0122e24b01141e4e932bca77e353c090b94d3a95",
+      "lines": 431,
+      "sha256": "8eb0b91ff5459882e60b761709ceb83260d229c729b9bbfb8574709be5dd69d8",
       "verbatim": true
     },
     {
       "path": "HotSearch/HotParallelExpander.cs",
-      "lines": 2774,
-      "sha256": "4082bc44c99eb2e12de88a920902484f5ac312e7844e49624d3835eeb6ac1d6f",
+      "lines": 6094,
+      "sha256": "df89c0f6a3d8dce872bc3621f7834988f5b0aba59974d7f0218ff6b46223cdf3",
       "verbatim": true
     },
     {
       "path": "HotSearch/HotPlanMaterializer.cs",
-      "lines": 2110,
-      "sha256": "a8f73788c7188027f8c05d1586081fbe9eb6624e378413ceef89c5c3e2477520",
+      "lines": 2272,
+      "sha256": "16207297d4f357819d446186c3bbb0fea133c16b35ef44f73086ff5e562c1c3d",
       "verbatim": true
     },
     {
       "path": "HotSearch/HotPotionPolicy.cs",
-      "lines": 432,
-      "sha256": "c15149de6249c328b5273034d1945d3af9374887fb5541b0e0908b2f66c0e773",
+      "lines": 791,
+      "sha256": "59f90aaeaf1a1b94dafb20abd3eb2d6b6738748ffbc80e3ca61dd0b4398baf09",
       "verbatim": true
     },
     {
       "path": "HotSearch/HotRolloutEvaluator.cs",
-      "lines": 2053,
-      "sha256": "1799435e80e68426db6a888901ed2306d2bead66d7c1b62f2ceec778d42b7184",
+      "lines": 5373,
+      "sha256": "8d8f097745f1050598ebdbc0540d434473245dc9ace7d12913107f6d16b168df",
       "verbatim": true
     },
     {
       "path": "HotSearch/HotRouteQuality.cs",
-      "lines": 755,
-      "sha256": "0d2b2c44db50ad5bdd8e3576000265d8dfb36edd1c4e3520e7c5622b31fe733e",
+      "lines": 3971,
+      "sha256": "77816a4d6bb0ffcc847b80f980b957071a35d7f3cb467c603d86d560e1b35429",
       "verbatim": true
     },
     {
       "path": "HotSearch/HotSearchCoordinator.cs",
-      "lines": 2129,
-      "sha256": "a0da30b72dac680fbc3c2c53280200ec3089baca84c5fe730c694e31e8f4dec7",
+      "lines": 8699,
+      "sha256": "00800bf88668c4eca719398d3f85b84dfa2c38a7ae86b4e1ab821ded39dd9044",
+      "verbatim": true
+    },
+    {
+      "path": "HotSearch/HotSuffixLns.cs",
+      "lines": 918,
+      "sha256": "0d986259dac1308e4b2332b084198ae860d7b3b9ca50d9c49e1ee5d416ad0f7c",
       "verbatim": true
     },
     {
       "path": "HotSearch/HotTranspositionTable.cs",
-      "lines": 467,
-      "sha256": "eb870182f8849df3c227a0fdb26f8121beb667f537861ac474796abff999d16c",
+      "lines": 579,
+      "sha256": "d69502ce6ed5c59dc767870952d62dd52b8a6bb1dcddddb94989289c31fa95e6",
       "verbatim": true
     },
     {
@@ -406,8 +424,8 @@
     },
     {
       "path": "Prediction/RelicCounterCatalog.cs",
-      "lines": 63,
-      "sha256": "5693f688cc65c3b7b736675933d816074aaad15503b7c0ce95b70af217dd7157",
+      "lines": 105,
+      "sha256": "4b1ee382a41cbdc244ac113476acfdfdbb96c2909a212aefb64f840d2959effa",
       "verbatim": true
     },
     {
@@ -418,8 +436,8 @@
     },
     {
       "path": "Runtime/CombatRootSnapshot.cs",
-      "lines": 243,
-      "sha256": "8a6775c7206900be4a8707ea8a4b4f4ed0d8344c4bb07c244089790da52adaa3",
+      "lines": 309,
+      "sha256": "88d7d7a78771b69e2eaa58f703dbc49838fb4a43e1c68448d8b39436c4a31075",
       "verbatim": true
     },
     {
@@ -442,20 +460,20 @@
     },
     {
       "path": "Runtime/LiveEndTurnRiskEvaluator.cs",
-      "lines": 19,
-      "sha256": "1226577bf273edbac8f54e231139699a577fcfa115461aebeb4126891e8146cb",
+      "lines": 24,
+      "sha256": "e7e1a8035083deb6b1951069c6c6e219bafb3a2388de03cf45f7a2fcb7b550ab",
       "verbatim": true
     },
     {
       "path": "Runtime/SolverDisplayNames.cs",
-      "lines": 317,
-      "sha256": "c97b830bb6e85d48cf4b6871b6820d41acbb41d5d526f7fd84ec79dbd85a318f",
+      "lines": 329,
+      "sha256": "d9ccc25c2817bcc8089508bd6df00a08e2ba156644473e3df3f5cc9f12a6913c",
       "verbatim": false
     },
     {
       "path": "Runtime/SolverProgress.cs",
-      "lines": 289,
-      "sha256": "3d6b44937672de74b46543ebeb91852d6159c97e41430cf4920a545b46156782",
+      "lines": 374,
+      "sha256": "bc9493d83d57dac2cd18079eb706d00a0ae37f3d5bc63ca6c5979f2351c13a21",
       "verbatim": true
     },
     {
@@ -466,14 +484,14 @@
     },
     {
       "path": "Search/CombatPlan.cs",
-      "lines": 743,
-      "sha256": "5ce25641b89aa9604c99ddf0441e7346150d4fe69255d2dd98c48580fad7b7c3",
+      "lines": 832,
+      "sha256": "e8d90732507bb79cc27f9ae1f600731cf7df19d653ce5f002ac7ddd5f1d80f7f",
       "verbatim": true
     },
     {
       "path": "Search/GrowthOpportunityPolicy.cs",
-      "lines": 316,
-      "sha256": "96c3b68cb75c464c6d02b093d35a1bd57dcb70ed86d486fffeb823b2b5499927",
+      "lines": 397,
+      "sha256": "dbea9f6e147d0d8c26283dcdb3a008aa328234a04e0f045a0b94f8a821324063",
       "verbatim": true
     },
     {
@@ -490,14 +508,14 @@
     },
     {
       "path": "Search/PotionRewardOutlook.cs",
-      "lines": 209,
-      "sha256": "3deba43d24eb4b381eaa3ba3021ad54ee0cfe93c50ba787de42d60d1aa4225de",
+      "lines": 196,
+      "sha256": "2ad96d257013c4225f2ffe2adba2e264890aafb800dd28e34d5f50652374dad9",
       "verbatim": false
     },
     {
       "path": "Search/PotionStrategySnapshot.cs",
-      "lines": 253,
-      "sha256": "6c0121c972a3f9b09024b31894350e06a630bc1057833ad6889961f25eb1503c",
+      "lines": 250,
+      "sha256": "a396d78cf8a409cc2d0edcb395054de6988599f823e726825564675ccb8d8bdc",
       "verbatim": true
     },
     {
@@ -508,14 +526,14 @@
     },
     {
       "path": "Search/PotionValuationRegistry.cs",
-      "lines": 54,
-      "sha256": "128f3e40ca9bf93ced465b449d412d57eb61d0df15d858002c50c5cebe0b58bc",
+      "lines": 57,
+      "sha256": "5134dad1dde7bf8d774d7bd5a7ce5c65545fbb746c99f19f5eb2bd01a10bf048",
       "verbatim": true
     },
     {
       "path": "Search/RelicCounterPolicy.cs",
-      "lines": 61,
-      "sha256": "888000d4155959c83e079473bb9992319afc2b78d141e5f3456173e99bebd5a3",
+      "lines": 255,
+      "sha256": "a1aa487e89f2dcbfe6540efcc8ca5e4ca99c8729842b6e3cad8de3b58af60b7c",
       "verbatim": true
     },
     {
@@ -526,8 +544,8 @@
     },
     {
       "path": "Search/SearchPolicySnapshot.cs",
-      "lines": 79,
-      "sha256": "1412511843424abdf81414ade79678dcbb7a7623d095f9ed1849d268b6db8d90",
+      "lines": 166,
+      "sha256": "f6772d99dcdf5339e9910770edccfbf78938c4b6878f6d9df0c788d8c6d2fb92",
       "verbatim": true
     },
     {
@@ -538,8 +556,8 @@
     },
     {
       "path": "Search/SolverSearchProfile.cs",
-      "lines": 18,
-      "sha256": "10f0a64903d03c830033d0fe9a9664dc7524bdf729a2b43d6cb2ce7103c0f1ee",
+      "lines": 27,
+      "sha256": "117b68d223d81ed588bc6b69ff80d01fd25180c860134d8c26fc0d80cd39f77b",
       "verbatim": true
     },
     {

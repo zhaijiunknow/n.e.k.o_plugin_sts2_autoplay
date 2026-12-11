@@ -454,13 +454,20 @@ class STS2LoopRunner:
         # （choice_card_id）。按当前步进索引取，供随后的选牌界面据此选牌。
         if in_combat_decision and solver_plan:
             pending_choice: str | None = None
+            pending_choices: list[str] = []
             steps = _current_turn_steps(solver_plan)
             if steps:
                 i = step_index if step_index < len(steps) else len(steps) - 1
                 step0 = steps[i]
-                if isinstance(step0, dict) and step0.get("choice_card_id"):
-                    pending_choice = str(step0.get("choice_card_id"))
+                if isinstance(step0, dict):
+                    raw_choices = step0.get("choice_card_ids")
+                    if isinstance(raw_choices, list):
+                        pending_choices = [value for value in raw_choices if isinstance(value, str) and value]
+                    if not pending_choices and step0.get("choice_card_id"):
+                        pending_choices = [str(step0["choice_card_id"])]
+                    pending_choice = pending_choices[0] if pending_choices else None
             self._service._state.pending_card_choice_id = pending_choice
+            self._service._state.pending_card_choice_ids = pending_choices
         candidate_actions = [] if policy_operation is not None or policy_hold else self._service._candidate_generator.generate(
             # ★★★ t37（D1 实机复现）结构修复：**两条 planner 调用路径必须读同一份上下文**。
             #
@@ -1603,6 +1610,7 @@ class STS2LoopRunner:
             #   candidate_generator 路径缺失 ⇒ 两条路径的 `first_step` 不同。
             #   现在由本工厂统一提供 ⇒ 两条路径必然读同一个 step。
             "pending_card_choice_id": self._service._state.pending_card_choice_id,
+            "pending_card_choice_ids": list(getattr(self._service._state, "pending_card_choice_ids", [])),
             "solver_step_index": self._service._state.solver_step_index,
             # ★★★ t46：把"求解器现在处于哪一态、已经等了多久、为什么失败"透传给 planner，
             #   让 `[sts2_solver_gate]` 那一行能直接回答"到底在等谁"。

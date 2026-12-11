@@ -32,7 +32,7 @@ public sealed partial class Observation
             var props = MegaCrit.Sts2.Core.ValueProps.ValueProp.Unblockable | MegaCrit.Sts2.Core.ValueProps.ValueProp.Unpowered | MegaCrit.Sts2.Core.ValueProps.ValueProp.Move;
             float d = HitDmg(cs, me.Creature, me.Creature, hv.BaseValue, props, card);
             if (d <= 0) return 0;
-            try { d = (float)MegaCrit.Sts2.Core.Hooks.Hook.ModifyHpLost(cs.RunState, cs, me.Creature, (decimal)d, props, me.Creature, card, MegaCrit.Sts2.Core.Hooks.HpLossHookPhase.All, out _); } catch { }
+            try { d = (float)NekoComm.Game.GameApiCompat.ModifyHpLost(cs.RunState, cs, me.Creature, (decimal)d, props, me.Creature, card, MegaCrit.Sts2.Core.Hooks.HpLossHookPhase.All, out _); } catch { }
             return MathF.Floor(Math.Max(0, d));
         }
         catch { return 0; }

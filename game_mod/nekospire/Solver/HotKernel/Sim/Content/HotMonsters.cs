@@ -14,7 +14,7 @@ namespace CombatSolver.HotKernel;
 /// </summary>
 internal static class HotMonsters
 {
-    private const int InfiniteHpSentinel = 999_999_999;
+    internal const int InfiniteHpSentinel = 999_999_999;
     private const short SyntheticReviveNodeSentinel = -2;
 
     // -------------------------------------------------------------------------
@@ -52,69 +52,148 @@ internal static class HotMonsters
         HotMonsterId monsterId = ResolveMonsterId(monsterDef);
         HotMonsterMachine? machine = rules.GetMonsterMachine(monsterDefId);
 
-        // Synthetic IllusionPower REVIVE_MOVE when machine has no precompiled REVIVE_MOVE node.
-        if (s.Enemies[slot].CurrentMoveNode == SyntheticReviveNodeSentinel)
+        // STS2 0.114.0 MonsterModel.PerformMove (MonsterModel.cs:447-469):
+        // mark IsPerformingMove across move execution and defer dead-monster roster/power removal until exit.
+        uint moveBit = slot < 32 ? (1u << slot) : 0u;
+        bool wasPerformingMove = (scratch.PerformingMoveEnemyMask & moveBit) != 0;
+        scratch.PerformingMoveEnemyMask |= moveBit;
+        try
         {
-            if (isReviving)
+            // Synthetic IllusionPower REVIVE_MOVE when machine has no precompiled REVIVE_MOVE node.
+            if (s.Enemies[slot].CurrentMoveNode == SyntheticReviveNodeSentinel)
             {
-                s.Enemies[slot].Vital.CurrentHp = s.Enemies[slot].Vital.MaxHp;
-                s.Enemies[slot].Vital.Flags |= HotCreatureFlags.Alive;
-                s.Enemies[slot].DeathPhase = HotDeathPhase.None;
-            }
-            return;
-        }
-
-        // Handle WaterfallGiant SteamEruption forced phase moves even if CurrentMoveNode lagged.
-        if (monsterId == HotMonsterId.WaterfallGiant && s.Enemies[slot].SteamPhase != 0)
-        {
-            if (s.Enemies[slot].SteamPhase == 1)
-            {
-                PrepareSteamEruption(ref s, rules, slot);
+                if (isReviving)
+                {
+                    s.Enemies[slot].Vital.CurrentHp = s.Enemies[slot].Vital.MaxHp;
+                    s.Enemies[slot].Vital.Flags |= HotCreatureFlags.Alive;
+                    s.Enemies[slot].DeathPhase = HotDeathPhase.None;
+                }
                 return;
             }
 
-            if (s.Enemies[slot].SteamPhase == 2)
+            // Handle WaterfallGiant SteamEruption forced phase moves even if CurrentMoveNode lagged.
+            if (monsterId == HotMonsterId.WaterfallGiant && s.Enemies[slot].SteamPhase != 0)
             {
-                int steamDmg = s.Enemies[slot].AiRegs[1];
-                s.Enemies[slot].SteamPhase = 0;
-                ExecuteWaterfallExplode(ref s, ref cold, rules, scratch, slot, dealerSlot, steamDmg);
-                return;
+                if (s.Enemies[slot].SteamPhase == 1)
+                {
+                    PrepareSteamEruption(ref s, rules, slot);
+                    return;
+                }
+
+                if (s.Enemies[slot].SteamPhase == 2)
+                {
+                    int steamDmg = s.Enemies[slot].AiRegs[1];
+                    s.Enemies[slot].SteamPhase = 0;
+                    ExecuteWaterfallExplode(ref s, ref cold, rules, scratch, slot, dealerSlot, steamDmg);
+                    return;
+                }
             }
-        }
 
-        short moveNodeId = s.Enemies[slot].CurrentMoveNode;
-        if (machine == null || moveNodeId < 0 || moveNodeId >= machine.Nodes.Length)
-            return;
-
-        HotMonsterNode node = machine.Nodes[moveNodeId];
-        string moveId = node.MoveId;
-
-        // 1. Pre-attack effects (LivingFog BLOAT_MOVE spawns GasBomb; ThievingHopper THIEVERY_MOVE steals card).
-        ApplyBeforeAttack(ref s, ref cold, rules, scratch, slot, dealerSlot, monsterDef, monsterId, moveId);
-        if (scratch.NeedsChoice || (s.Player.Flags & HotCreatureFlags.Alive) == 0)
-            return;
-
-        // 2. Multi-hit attack loop (matches MonsterMoveSemantics.ApplyForecastMove).
-        bool hasAttack = HasAttackHits(node, monsterId, moveId);
-        bool fullyBlockedAnyHit = false;
-        int playerUnblockedHits = 0;
-        int suckTriggeredHits = 0;
-
-        if (hasAttack && (s.Enemies[slot].Vital.Flags & HotCreatureFlags.Alive) != 0)
-        {
-            HotHookArgs atkArgs = new()
-            {
-                ActorSlot = dealerSlot,
-                TargetSlot = 0,
-                IsPoweredAttack = true,
-                CardIdx = -1,
-            };
-            HotCombatEngine.DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.BeforeAttack, ref atkArgs);
-            if (scratch.NeedsChoice)
+            short moveNodeId = s.Enemies[slot].CurrentMoveNode;
+            if (machine == null || moveNodeId < 0 || moveNodeId >= machine.Nodes.Length)
                 return;
 
-            scratch.AttackActive = true;
-            ExecuteAttackHits(
+            HotMonsterNode node = machine.Nodes[moveNodeId];
+            string moveId = node.MoveId;
+
+            // 1. Pre-attack effects (LivingFog BLOAT_MOVE spawns GasBomb; ThievingHopper THIEVERY_MOVE steals card).
+            ApplyBeforeAttack(ref s, ref cold, rules, scratch, slot, dealerSlot, monsterDef, monsterId, moveId);
+            if (scratch.NeedsChoice || (s.Player.Flags & HotCreatureFlags.Alive) == 0)
+                return;
+
+            // 2. Multi-hit attack loop (matches MonsterMoveSemantics.ApplyForecastMove).
+            bool hasAttack = HasAttackHits(node, monsterId, moveId);
+            bool fullyBlockedAnyHit = false;
+            int playerUnblockedHits = 0;
+            int suckTriggeredHits = 0;
+
+            if (hasAttack && (s.Enemies[slot].Vital.Flags & HotCreatureFlags.Alive) != 0)
+            {
+                HotCombatEngine.HotAttackCommandScope atkScope = HotCombatEngine.EnterAttackCommand(scratch, dealerSlot);
+                try
+                {
+                    HotHookArgs atkArgs = new()
+                    {
+                        ActorSlot = dealerSlot,
+                        TargetSlot = 0,
+                        IsPoweredAttack = true,
+                        CardIdx = -1,
+                    };
+                    HotCombatEngine.DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.BeforeAttack, ref atkArgs);
+                    if (scratch.NeedsChoice)
+                        return;
+
+                    scratch.AttackActive = true;
+                    ExecuteAttackHits(
+                        ref s,
+                        ref cold,
+                        rules,
+                        scratch,
+                        slot,
+                        dealerSlot,
+                        monsterDef,
+                        monsterId,
+                        node,
+                        ref fullyBlockedAnyHit,
+                        ref playerUnblockedHits,
+                        ref suckTriggeredHits);
+                    s.Enemies[slot].CreatureAttacksThisTurn++;
+                    scratch.AttackActive = false;
+
+                    if (scratch.NeedsChoice)
+                        return;
+
+                    HotHookArgs afterAtkArgs = new()
+                    {
+                        ActorSlot = dealerSlot,
+                        TargetSlot = 0,
+                        IsPoweredAttack = true,
+                        CardIdx = -1,
+                    };
+                    HotCombatEngine.DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterAttack, ref afterAtkArgs);
+                    if (scratch.NeedsChoice)
+                        return;
+
+                    // PainfulStabsPower: add Wound to Discard for each unblocked hit received by player.
+                    // Runs before deferred dead-attacker power cleanup so dying mid-attack (e.g. Thorns) still applies Wounds.
+                    if (playerUnblockedHits > 0 && (s.Player.Flags & HotCreatureFlags.Alive) != 0)
+                    {
+                        int painfulStabs = HotCombatEngine.GetPowerAmountById(in s, rules, dealerSlot, HotPowerId.PainfulStabsPower);
+                        if (painfulStabs > 0)
+                            AddMonsterStatusCards(ref s, ref cold, rules, scratch, HotCustomCardId.Wound, HotPileKind.Discard, painfulStabs * playerUnblockedHits, randomPos: false);
+                    }
+
+                    // SuckPower: gain Strength for each hit that dealt unblocked damage to a non-pet target (player body, including pet overflow).
+                    if (suckTriggeredHits > 0 && (s.Enemies[slot].Vital.Flags & HotCreatureFlags.Alive) != 0)
+                    {
+                        int suck = HotCombatEngine.GetPowerAmountById(in s, rules, dealerSlot, HotPowerId.SuckPower);
+                        if (suck > 0)
+                            HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, dealerSlot, dealerSlot, HotPowerId.StrengthPower, suck * suckTriggeredHits);
+                    }
+                }
+                finally
+                {
+                    HotCombatEngine.ExitAttackCommand(ref s, rules, scratch, in atkScope);
+                }
+
+                if (scratch.NeedsChoice || (s.Player.Flags & HotCreatureFlags.Alive) == 0)
+                    return;
+            }
+
+            // ImbalancedPower stun when attack was fully blocked.
+            if (fullyBlockedAnyHit
+                && (s.Enemies[slot].Vital.Flags & HotCreatureFlags.Alive) != 0
+                && HotCombatEngine.GetPowerAmountById(in s, rules, dealerSlot, HotPowerId.ImbalancedPower) > 0)
+            {
+                if (monsterId == HotMonsterId.BowlbugRock)
+                    ForceStunnedMove(ref s, rules, slot, "HEADBUTT_MOVE");
+                else
+                    ForceStunnedMove(ref s, rules, slot, null);
+                s.Enemies[slot].Flags |= HotEnemyFlags.SkipNextMove;
+            }
+
+            // 3. Post-attack move effects (all 99 explicit monsters / 179 explicit moves + compiled MoveEffects fallback).
+            bool handled = ApplyPostAttackMoveEffects(
                 ref s,
                 ref cold,
                 rules,
@@ -123,87 +202,32 @@ internal static class HotMonsters
                 dealerSlot,
                 monsterDef,
                 monsterId,
-                node,
-                ref fullyBlockedAnyHit,
-                ref playerUnblockedHits,
-                ref suckTriggeredHits);
-            s.Enemies[slot].CreatureAttacksThisTurn++;
-            scratch.AttackActive = false;
+                moveId);
 
             if (scratch.NeedsChoice)
                 return;
 
-            HotHookArgs afterAtkArgs = new()
+            if (!handled && node.MoveEffects.Length > 0)
             {
-                ActorSlot = dealerSlot,
-                TargetSlot = 0,
-                IsPoweredAttack = true,
-                CardIdx = -1,
-            };
-            HotCombatEngine.DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterAttack, ref afterAtkArgs);
-            if (scratch.NeedsChoice)
-                return;
-
-            // PainfulStabsPower: add Wound to Discard for each unblocked hit received by player.
-            if (playerUnblockedHits > 0 && (s.Player.Flags & HotCreatureFlags.Alive) != 0)
-            {
-                int painfulStabs = HotCombatEngine.GetPowerAmountById(in s, rules, dealerSlot, HotPowerId.PainfulStabsPower);
-                if (painfulStabs > 0)
-                    AddMonsterStatusCards(ref s, ref cold, rules, scratch, HotCustomCardId.Wound, HotPileKind.Discard, painfulStabs * playerUnblockedHits, randomPos: false);
+                ExecuteCompiledMoveEffects(ref s, ref cold, rules, scratch, dealerSlot, node.MoveEffects);
+                if (scratch.NeedsChoice)
+                    return;
             }
 
-            // SuckPower: gain Strength for each hit that dealt unblocked damage to player or pet.
-            if (suckTriggeredHits > 0 && (s.Enemies[slot].Vital.Flags & HotCreatureFlags.Alive) != 0)
-            {
-                int suck = HotCombatEngine.GetPowerAmountById(in s, rules, dealerSlot, HotPowerId.SuckPower);
-                if (suck > 0)
-                    HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, dealerSlot, dealerSlot, HotPowerId.StrengthPower, suck * suckTriggeredHits);
-            }
+            // Keep Wither upgrades and card afflictions synchronized after monster actions.
+            if (monsterId == HotMonsterId.Aeonglass)
+                NormalizeAeonglassWithers(ref s, rules);
 
-            if (scratch.NeedsChoice || (s.Player.Flags & HotCreatureFlags.Alive) == 0)
-                return;
+            if (monsterId is HotMonsterId.SpectralKnight or HotMonsterId.VineShambler or HotMonsterId.CeremonialBeast)
+                NormalizeCardAfflictions(ref s, rules);
         }
-
-        // ImbalancedPower stun when attack was fully blocked.
-        if (fullyBlockedAnyHit
-            && (s.Enemies[slot].Vital.Flags & HotCreatureFlags.Alive) != 0
-            && HotCombatEngine.GetPowerAmountById(in s, rules, dealerSlot, HotPowerId.ImbalancedPower) > 0)
+        finally
         {
-            if (monsterId == HotMonsterId.BowlbugRock)
-                ForceStunnedMove(ref s, rules, slot, "HEADBUTT_MOVE");
-            else
-                ForceStunnedMove(ref s, rules, slot, null);
-            s.Enemies[slot].Flags |= HotEnemyFlags.SkipNextMove;
+            if (!wasPerformingMove)
+                scratch.PerformingMoveEnemyMask &= ~moveBit;
+            if (!scratch.NeedsChoice)
+                HotCombatEngine.FlushDeferredDeathCleanup(ref s, rules, scratch, dealerSlot);
         }
-
-        // 3. Post-attack move effects (all 99 explicit monsters / 179 explicit moves + compiled MoveEffects fallback).
-        bool handled = ApplyPostAttackMoveEffects(
-            ref s,
-            ref cold,
-            rules,
-            scratch,
-            slot,
-            dealerSlot,
-            monsterDef,
-            monsterId,
-            moveId);
-
-        if (scratch.NeedsChoice)
-            return;
-
-        if (!handled && node.MoveEffects.Length > 0)
-        {
-            ExecuteCompiledMoveEffects(ref s, ref cold, rules, scratch, dealerSlot, node.MoveEffects);
-            if (scratch.NeedsChoice)
-                return;
-        }
-
-        // Keep Wither upgrades and card afflictions synchronized after monster actions.
-        if (monsterId == HotMonsterId.Aeonglass)
-            NormalizeAeonglassWithers(ref s, rules);
-
-        if (monsterId is HotMonsterId.SpectralKnight or HotMonsterId.VineShambler or HotMonsterId.CeremonialBeast)
-            NormalizeCardAfflictions(ref s, rules);
     }
 
     // -------------------------------------------------------------------------
@@ -252,9 +276,23 @@ internal static class HotMonsters
         if (monsterId == HotMonsterId.WaterfallGiant && s.Enemies[slot].SteamPhase != 0)
         {
             if (s.Enemies[slot].SteamPhase == 1)
-                ForceMonsterMove(ref s, rules, slot, "ABOUT_TO_BLOW_MOVE");
+            {
+                ForceMonsterMove(ref s, rules, slot, "ABOUT_TO_BLOW_MOVE", forceTransition: true);
+            }
             else if (s.Enemies[slot].SteamPhase == 2)
-                ForceMonsterMove(ref s, rules, slot, "EXPLODE_MOVE");
+            {
+                short explodeNode = machine.FindNode("EXPLODE_MOVE");
+                if (explodeNode >= 0)
+                {
+                    s.Enemies[slot].CurrentMoveNode = explodeNode;
+                    s.Enemies[slot].Flags &= ~HotEnemyFlags.NeedsInitialRoll;
+                    AppendMonsterMoveLog(ref s, ref cold, slot, explodeNode);
+                }
+                else
+                {
+                    ForceMonsterMove(ref s, rules, slot, "EXPLODE_MOVE", forceTransition: true);
+                }
+            }
             return;
         }
 
@@ -309,9 +347,23 @@ internal static class HotMonsters
         if (monsterId == HotMonsterId.WaterfallGiant && s.Enemies[slot].SteamPhase != 0)
         {
             if (s.Enemies[slot].SteamPhase == 1)
-                ForceMonsterMove(ref s, rules, slot, "ABOUT_TO_BLOW_MOVE");
+            {
+                ForceMonsterMove(ref s, rules, slot, "ABOUT_TO_BLOW_MOVE", forceTransition: true);
+            }
             else if (s.Enemies[slot].SteamPhase == 2)
-                ForceMonsterMove(ref s, rules, slot, "EXPLODE_MOVE");
+            {
+                short explodeNode = machine.FindNode("EXPLODE_MOVE");
+                if (explodeNode >= 0)
+                {
+                    s.Enemies[slot].CurrentMoveNode = explodeNode;
+                    s.Enemies[slot].Flags &= ~HotEnemyFlags.NeedsInitialRoll;
+                    AppendMonsterMoveLog(ref s, ref cold, slot, explodeNode);
+                }
+                else
+                {
+                    ForceMonsterMove(ref s, rules, slot, "EXPLODE_MOVE", forceTransition: true);
+                }
+            }
             return;
         }
 
@@ -410,228 +462,155 @@ internal static class HotMonsters
     /// matching <c>DeathPowerSupport.Trigger</c>, <c>AfterDeathMirrors</c>,
     /// <c>CorePowerSupport.ApplyEnemyDeathPowers</c>, and <c>SimulatedCombatState.DeathLifecycle</c>.
     /// </summary>
-    public static void HandleEnemyDeathEffect(
-        ref CombatHotState s,
-        ref HotColdSidecar? cold,
-        HotRules rules,
-        HotExecScratch scratch,
-        int enemySlot)
+    // -------------------------------------------------------------------------
+    // Per-Power Enemy Death Triggers (invoked in exact CombatState.IterateHookListeners order)
+    // -------------------------------------------------------------------------
+
+    internal static void TriggerSteamEruptionAfterDeath(ref CombatHotState s, HotRules rules, byte slot)
     {
-        if ((uint)enemySlot >= (uint)s.EnemyCount)
+        if (slot >= s.EnemyCount || s.Enemies[slot].SteamPhase != 0)
             return;
-
-        byte slot = (byte)enemySlot;
-        byte deadSlot = (byte)(3 + slot);
-
-        // Guard against re-entrant or duplicate death processing.
-        if (s.Enemies[slot].DeathPhase != HotDeathPhase.None)
-            return;
-
-        s.Enemies[slot].Vital.CurrentHp = 0;
-        s.Enemies[slot].Vital.Flags &= ~HotCreatureFlags.Alive;
-
         ushort monsterDefId = s.Enemies[slot].MonsterDefId;
         HotMonsterId monsterId = monsterDefId > 0 && monsterDefId < rules.Monsters.Length
             ? ResolveMonsterId(rules.Monsters[monsterDefId])
             : HotMonsterId.None;
-
-        // 1. WaterfallGiant SteamEruptionPower survival (becomes 999,999,999 HP AboutToBlow).
-        if (monsterId == HotMonsterId.WaterfallGiant
-            && s.Enemies[slot].SteamPhase == 0
-            && HotCombatEngine.GetPowerAmountById(in s, rules, deadSlot, HotPowerId.SteamEruptionPower) > 0)
-        {
-            s.Enemies[slot].Vital.MaxHp = InfiniteHpSentinel;
-            s.Enemies[slot].Vital.CurrentHp = InfiniteHpSentinel;
-            s.Enemies[slot].Vital.Flags |= HotCreatureFlags.Alive;
-            s.Enemies[slot].SteamPhase = 1; // AboutToBlow
-            s.Enemies[slot].DeathPhase = HotDeathPhase.None;
-            ForceMonsterMove(ref s, rules, slot, "ABOUT_TO_BLOW_MOVE");
-            RemovePowersAfterDeath(ref s, rules, deadSlot, removeAllBecauseDeparted: false);
-            s.ActiveHookMask = HotCombatEngine.RecomputeActiveHookMask(in s, rules);
+        if (monsterId != HotMonsterId.WaterfallGiant)
             return;
-        }
 
-        // Snapshot death predicates BEFORE powers are mutated/removed.
-        bool isPrimaryEnemy = HotCombatEngine.GetPowerAmountById(in s, rules, deadSlot, HotPowerId.MinionPower) <= 0;
-        bool hasReattach = HotCombatEngine.GetPowerAmountById(in s, rules, deadSlot, HotPowerId.ReattachPower) > 0;
-        bool allOtherReattachDead = !hasReattach || AreAllOtherReattachSegmentsDead(in s, rules, slot);
-        bool shouldTriggerFatal = isPrimaryEnemy && (!hasReattach || allOtherReattachDead);
-        bool shouldRemoveFromCombat = ShouldEnemyBeRemovedFromCombatAfterDeath(in s, rules, deadSlot);
+        s.Enemies[slot].Vital.MaxHp = InfiniteHpSentinel;
+        s.Enemies[slot].Vital.CurrentHp = InfiniteHpSentinel;
+        s.Enemies[slot].Vital.Flags |= HotCreatureFlags.Alive;
+        s.Enemies[slot].SteamPhase = 1; // AboutToBlow
+        s.Enemies[slot].DeathPhase = HotDeathPhase.None;
+        // STS2 0.114.0 WaterfallGiant.cs:320: SetMoveImmediate(AboutToBlowState, forceTransition: true).
+        ForceMonsterMove(ref s, rules, slot, "ABOUT_TO_BLOW_MOVE", forceTransition: true);
+    }
 
-        int explosiveAmt = HotCombatEngine.GetPowerAmountById(in s, rules, deadSlot, HotPowerId.ExplosivePower);
-        int stockAmt = HotCombatEngine.GetPowerAmountById(in s, rules, deadSlot, HotPowerId.StockPower);
-        bool hasAdaptable = HotCombatEngine.GetPowerAmountById(in s, rules, deadSlot, HotPowerId.AdaptablePower) > 0;
-        bool hasIllusion = HotCombatEngine.GetPowerAmountById(in s, rules, deadSlot, HotPowerId.IllusionPower) > 0;
-        bool hasInfested = HotCombatEngine.GetPowerAmountById(in s, rules, deadSlot, HotPowerId.InfestedPower) > 0;
-        bool hasSurprise = HotCombatEngine.GetPowerAmountById(in s, rules, deadSlot, HotPowerId.SurprisePower) > 0;
+    internal static void TriggerAdaptableAfterDeath(ref CombatHotState s, HotRules rules, byte slot)
+    {
+        if (slot >= s.EnemyCount)
+            return;
+        s.Enemies[slot].DeathPhase = HotDeathPhase.Reviving;
+        // STS2 0.114.0 TestSubject.cs:181: SetMoveImmediate(DeadState, forceTransition: true).
+        ForceMonsterMove(ref s, rules, slot, "RESPAWN_MOVE", forceTransition: true);
+    }
 
-        // 2. ExplosivePower (WaterfallGiantDominion / Explosive enemy death blast against Player).
-        if (explosiveAmt > 0 && (s.Player.Flags & HotCreatureFlags.Alive) != 0)
+    internal static void TriggerIllusionAfterDeath(ref CombatHotState s, HotColdSidecar? cold, HotRules rules, byte slot)
+    {
+        if (slot >= s.EnemyCount)
+            return;
+        if (HasAnyLivingOrRevivingPrimaryEnemy(in s, rules))
+            BeginIllusionRevive(ref s, cold, rules, slot);
+    }
+
+    internal static void TriggerInfestedAfterDeath(
+        ref CombatHotState s,
+        ref HotColdSidecar? cold,
+        HotRules rules,
+        HotExecScratch scratch,
+        byte deadSlot)
+    {
+        for (int w = 1; w <= 4; w++)
         {
-            HotCombatEngine.DealDamage(
+            SpawnMonster(
                 ref s,
                 ref cold,
                 rules,
                 scratch,
-                dealerSlot: 0xFF,
-                targetSlot: 0,
-                baseDamage: explosiveAmt,
-                isPoweredAttack: false);
-            if (scratch.NeedsChoice)
-                return;
+                HotMonsterId.Wriggler,
+                sourceSlot: deadSlot,
+                minion: false,
+                wrigglerSlotIndex: w);
         }
+    }
 
-        // 3. DampenPower cleanup (restore downgraded cards if this enemy was the last caster).
-        RemoveDampenCaster(ref s, ref cold, rules, slot);
-
-        // 4. CrabRagePower on surviving enemy teammates (Strength +6, Unpowered Block +99, remove CrabRage).
-        TriggerCrabRageOnTeammates(ref s, ref cold, rules, scratch, slot);
-
-        // 5. Queen reacts to TorchHeadAmalgam death.
-        if (monsterId == HotMonsterId.TorchHeadAmalgam)
-            NotifyQueenOfAmalgamDeath(ref s, rules);
-
-        // 6. StockPower (Axebot replacement).
-        if (stockAmt > 0)
-            SpawnStockReplacementAxebot(ref s, ref cold, rules, scratch, deadSlot, stockAmt);
-
-        // 7. SurroundedPower facing update on Player.
-        UpdateSurroundedFacingAfterEnemyDeath(ref s, rules, slot);
-
-        // 8. Owner-specific death powers.
-        if (hasAdaptable)
+    internal static void TriggerReattachAfterDeath(ref CombatHotState s, HotRules rules, byte slot)
+    {
+        if (slot >= s.EnemyCount)
+            return;
+        if (AreAllOtherReattachSegmentsDead(in s, rules, slot))
+        {
+            MarkAllReattachSegmentsPermanentlyDead(ref s, rules);
+        }
+        else
         {
             s.Enemies[slot].DeathPhase = HotDeathPhase.Reviving;
-            ForceMonsterMove(ref s, rules, slot, "RESPAWN_MOVE");
+            ForceMonsterMove(ref s, rules, slot, "DEAD_MOVE");
         }
+    }
 
-        if (hasIllusion && HasAnyLivingOrRevivingPrimaryEnemy(in s, rules))
-            BeginIllusionRevive(ref s, cold, rules, slot);
+    internal static void NotifyQueenIfAmalgamDied(ref CombatHotState s, HotRules rules, ushort deadMonsterDefId)
+    {
+        if (deadMonsterDefId == 0 || deadMonsterDefId >= rules.Monsters.Length)
+            return;
+        if (ResolveMonsterId(rules.Monsters[deadMonsterDefId]) == HotMonsterId.TorchHeadAmalgam)
+            NotifyQueenOfAmalgamDeath(ref s, rules);
+    }
 
-        if (hasInfested)
+    internal static void TriggerCrabRagePower(
+        ref CombatHotState s,
+        ref HotColdSidecar? cold,
+        HotRules rules,
+        HotExecScratch scratch,
+        byte ownerSlot)
+    {
+        // STS2 0.114.0 CrabRagePower.cs:36-38: Strength +6, Unpowered Block +99, Remove(this).
+        HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, ownerSlot, ownerSlot, HotPowerId.StrengthPower, 6);
+        HotCombatEngine.GainBlock(ref s, ref cold, rules, scratch, ownerSlot, 99, isCardBlock: false);
+        ushort crabDefId = rules.GetPowerDefId(HotPowerId.CrabRagePower);
+        if (crabDefId != 0)
         {
-            for (int w = 1; w <= 4; w++)
+            int idx = HotCombatEngine.FindPowerIndex(in s, ownerSlot, crabDefId);
+            if (idx >= 0)
             {
-                SpawnMonster(
-                    ref s,
-                    ref cold,
-                    rules,
-                    scratch,
-                    HotMonsterId.Wriggler,
-                    sourceSlot: deadSlot,
-                    minion: false,
-                    wrigglerSlotIndex: w);
-            }
-        }
-
-        if (hasReattach)
-        {
-            if (allOtherReattachDead)
-            {
-                MarkAllReattachSegmentsPermanentlyDead(ref s, rules);
-            }
-            else
-            {
-                s.Enemies[slot].DeathPhase = HotDeathPhase.Reviving;
-                ForceMonsterMove(ref s, rules, slot, "DEAD_MOVE");
+                HotCombatEngine.RemovePowerAt(ref s, idx);
+                s.ActiveHookMask = HotCombatEngine.RecomputeActiveHookMask(in s, rules);
             }
         }
+    }
 
-        if (hasSurprise)
-            TriggerSurpriseSpawn(ref s, ref cold, rules, scratch, deadSlot);
+    internal static void TriggerRavenousPower(
+        ref CombatHotState s,
+        ref HotColdSidecar? cold,
+        HotRules rules,
+        HotExecScratch scratch,
+        byte enemySlot,
+        byte ownerSlot,
+        int ravAmt)
+    {
+        // STS2 0.114.0 RavenousPower.cs:24-35: stun surviving teammate and grant Strength equal to amount.
+        ForceStunnedMove(ref s, rules, enemySlot, null);
+        s.Enemies[enemySlot].Flags |= HotEnemyFlags.SkipNextMove | HotEnemyFlags.Stunned;
+        HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, ownerSlot, ownerSlot, HotPowerId.StrengthPower, ravAmt);
+    }
 
-        bool isNowReviving = s.Enemies[slot].DeathPhase == HotDeathPhase.Reviving;
-
-        // 9. RavenousPower on surviving enemy teammates (RavenousPower.cs:24-35):
-        // stuns surviving teammates and grants them Strength equal to RavenousPower amount.
-        TriggerRavenousOnTeammates(ref s, ref cold, rules, scratch, slot, applyStrength: true);
-
-        // 10. Refund PossessStrength / PossessSpeed stolen stats back to Player.
-        RefundPossessedStats(ref s, ref cold, rules, scratch, deadSlot);
-
-        // 11. Recover stolen gold (HeistPower) and stolen cards (SwipePower).
-        RecoverStolenResources(ref s, rules, deadSlot);
-
-        // 12. Clean up applier-linked debuffs (Constrict, Hex, Shrink, MagicBomb).
-        CleanupApplierLinkedDebuffs(ref s, rules, deadSlot);
-
-        // 13. Cross-module Regent / Necrobinder (Melancholy) & Fool / Tarot death hooks.
-        // Note: on permanent death (!isNowReviving), HotCombatEngine.KillCreature dispatches HotHookMask.AfterDeath
-        // immediately after we return, which already triggers HotFoolTarot ShowOffPower / ImpaledPower / CompostPower.
-        // Only invoke HotFoolTarot.OnEnemyFatalDeath directly if KillCreature will skip AfterDeath (isNowReviving).
-        if (shouldTriggerFatal)
+    internal static void RefundPossessedStrength(
+        ref CombatHotState s,
+        ref HotColdSidecar? cold,
+        HotRules rules,
+        HotExecScratch scratch,
+        int powerIdx)
+    {
+        if ((uint)powerIdx < (uint)s.PowerCount && s.Powers[powerIdx].Aux0 < 0)
         {
-            if (isNowReviving)
-            {
-                HotFoolTarot.OnEnemyFatalDeath(ref s, ref cold, rules, scratch, enemySlot);
-                if (scratch.NeedsChoice)
-                    return;
-            }
-            HotRegentNecro.OnEnemyFatalDeath(ref s, ref cold, rules, scratch, enemySlot);
-            if (scratch.NeedsChoice)
-                return;
+            int refund = -s.Powers[powerIdx].Aux0;
+            s.Powers[powerIdx].Aux0 = 0;
+            HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, 0, 0xFF, HotPowerId.StrengthPower, refund);
         }
+    }
 
-        // 14. Remove from roster if not retained/reviving, and clean up powers for reviving enemies.
-        // For permanently dead enemies, leave deadSlot's own powers intact until HotCombatEngine.KillCreature
-        // dispatches HotHookMask.AfterDeath (e.g. ImpaledPower / TheSpecimen) and calls RemoveAllPowersForOwner.
-        bool removeFromRoster = shouldRemoveFromCombat && !isNowReviving;
-
-        if (isNowReviving)
-            RemovePowersAfterDeath(ref s, rules, deadSlot, removeAllBecauseDeparted: false);
-
-        if (removeFromRoster)
+    internal static void RefundPossessedSpeed(
+        ref CombatHotState s,
+        ref HotColdSidecar? cold,
+        HotRules rules,
+        HotExecScratch scratch,
+        int powerIdx)
+    {
+        if ((uint)powerIdx < (uint)s.PowerCount && s.Powers[powerIdx].Aux0 < 0)
         {
-            s.Enemies[slot].Vital.Flags &= ~(HotCreatureFlags.Alive | HotCreatureFlags.ActiveInRoster);
-            RemoveFromActiveEnemyRoster(ref s, slot);
-        }
-
-        if (!isNowReviving)
-            s.Enemies[slot].DeathPhase = HotDeathPhase.PermanentlyDead;
-
-        s.ActiveHookMask = HotCombatEngine.RecomputeActiveHookMask(in s, rules);
-
-        // 15. MinionPower cascade kill: if a primary enemy died and only living minions remain (no reviving primary).
-        if (isPrimaryEnemy && !HasAnyLivingOrRevivingPrimaryEnemy(in s, rules))
-        {
-            // Clear reviving phase on already-dead secondary enemies (e.g. IllusionPower EyeWithTeeth/Parafright)
-            // once no primary enemies remain, so CombatHotState/KillCreature/IsCombatEnding agree on Victory.
-            for (int e = 0; e < s.EnemyCount; e++)
-            {
-                if (e != slot && s.Enemies[e].DeathPhase == HotDeathPhase.Reviving)
-                    s.Enemies[e].DeathPhase = HotDeathPhase.PermanentlyDead;
-            }
-
-            Span<byte> minionsToKill = stackalloc byte[HotLimits.MaxEnemies];
-            int minionCount = 0;
-            for (int r = 0; r < s.RosterCount; r++)
-            {
-                byte other = s.ActiveEnemyRoster[r];
-                if (other == slot)
-                    continue;
-                if ((s.Enemies[other].Vital.Flags & HotCreatureFlags.Alive) != 0)
-                    minionsToKill[minionCount++] = other;
-            }
-
-            for (int m = 0; m < minionCount; m++)
-            {
-                byte mSlot = minionsToKill[m];
-                if ((s.Enemies[mSlot].Vital.Flags & HotCreatureFlags.Alive) != 0)
-                {
-                    HotCombatEngine.KillCreature(ref s, ref cold, rules, scratch, (byte)(3 + mSlot), force: false);
-                    if (scratch.NeedsChoice)
-                        return;
-                }
-            }
-        }
-
-        // 16. Victory check (respecting reviving primary enemies & Stock/Infested/Surprise spawns already created).
-        if ((s.Player.Flags & HotCreatureFlags.Alive) != 0
-            && (s.CombatFlags & HotCombatFlags.BattlewornDummyTimedOut) == 0
-            && !HasAnyLivingOrRevivingPrimaryEnemy(in s, rules))
-        {
-            s.TerminalOutcome = HotCombatOutcome.Victory;
-            s.TerminalTurn = (byte)Math.Clamp(s.PlayerTurnNumber, 0, byte.MaxValue);
+            int refund = -s.Powers[powerIdx].Aux0;
+            s.Powers[powerIdx].Aux0 = 0;
+            HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, 0, 0xFF, HotPowerId.DexterityPower, refund);
         }
     }
 
@@ -843,12 +822,14 @@ internal static class HotMonsters
             return false;
         }
 
-        int playerHpBefore = s.Player.CurrentHp;
         int playerBlockBefore = s.Player.Block;
         int ostyHpBefore = s.Osty.CurrentHp;
         int wuppyHpBefore = s.Wuppy.CurrentHp;
 
-        HotCombatEngine.DealDamage(
+        // Capture exact pre-kill unblocked damage directly from DealDamage (HotCombatEngine.Damage.cs:411,555)
+        // so death-preventing revives (e.g. FairyInABottle / LizardTail) healing above pre-hit HP
+        // do not zero out playerUnblocked and miss PainfulStabsPower / SuckPower or trigger ImbalancedPower.
+        int playerUnblocked = HotCombatEngine.DealDamage(
             ref s,
             ref cold,
             rules,
@@ -861,7 +842,6 @@ internal static class HotMonsters
         if (scratch.NeedsChoice)
             return false;
 
-        int playerUnblocked = Math.Max(0, playerHpBefore - s.Player.CurrentHp);
         int ostyUnblocked = Math.Max(0, ostyHpBefore - s.Osty.CurrentHp);
         int wuppyUnblocked = Math.Max(0, wuppyHpBefore - s.Wuppy.CurrentHp);
         int blocked = Math.Max(0, playerBlockBefore - s.Player.Block);
@@ -872,7 +852,9 @@ internal static class HotMonsters
         if (playerUnblocked > 0)
             playerUnblockedHits++;
 
-        if (playerUnblocked > 0 || ostyUnblocked > 0 || wuppyUnblocked > 0)
+        // STS2 0.115.0 SuckPower.cs:32-43: trigger only when a non-pet receiver took unblocked damage > 0
+        // (pet-only hits do not trigger; overflow reaching the player body does trigger).
+        if (playerUnblocked > 0)
             suckTriggeredHits++;
 
         return (s.Player.Flags & HotCreatureFlags.Alive) != 0
@@ -891,18 +873,26 @@ internal static class HotMonsters
         if ((s.Enemies[slot].Vital.Flags & HotCreatureFlags.Alive) != 0
             && (s.Player.Flags & HotCreatureFlags.Alive) != 0)
         {
-            scratch.AttackActive = true;
-            HotCombatEngine.DealDamage(
-                ref s,
-                ref cold,
-                rules,
-                scratch,
-                dealerSlot: dealerSlot,
-                targetSlot: 0,
-                baseDamage: steamDamage,
-                isPoweredAttack: true);
-            s.Enemies[slot].CreatureAttacksThisTurn++;
-            scratch.AttackActive = false;
+            HotCombatEngine.HotAttackCommandScope atkScope = HotCombatEngine.EnterAttackCommand(scratch, dealerSlot);
+            try
+            {
+                scratch.AttackActive = true;
+                HotCombatEngine.DealDamage(
+                    ref s,
+                    ref cold,
+                    rules,
+                    scratch,
+                    dealerSlot: dealerSlot,
+                    targetSlot: 0,
+                    baseDamage: steamDamage,
+                    isPoweredAttack: true);
+                s.Enemies[slot].CreatureAttacksThisTurn++;
+                scratch.AttackActive = false;
+            }
+            finally
+            {
+                HotCombatEngine.ExitAttackCommand(ref s, rules, scratch, in atkScope);
+            }
 
             if (scratch.NeedsChoice || (s.Player.Flags & HotCreatureFlags.Alive) == 0)
                 return;
@@ -966,7 +956,18 @@ internal static class HotMonsters
         // STUNNED wake/unstun cleanup.
         if (string.Equals(moveId, "STUNNED", StringComparison.Ordinal))
         {
-            if (monsterId is HotMonsterId.LagavulinMatriarch or HotMonsterId.SlumberingBeetle)
+            if (monsterId == HotMonsterId.SlumberingBeetle
+                && (s.Enemies[slot].Flags & HotEnemyFlags.Awake) == 0
+                && HotCombatEngine.GetPowerAmountById(in s, rules, dealerSlot, HotPowerId.SlumberPower) <= 0)
+            {
+                // 0.113.1 SlumberPower.cs:25-30 & SlumberingBeetle.cs:95-107:
+                // SlumberPower stuns into WakeUpMove, which sets IsAwake = true and removes PlatingPower.
+                s.Enemies[slot].Flags |= HotEnemyFlags.Awake;
+                RemovePowerById(ref s, rules, dealerSlot, HotPowerId.PlatingPower);
+            }
+            else if (monsterId == HotMonsterId.LagavulinMatriarch
+                && (s.Enemies[slot].Flags & HotEnemyFlags.Awake) == 0
+                && HotCombatEngine.GetPowerAmountById(in s, rules, dealerSlot, HotPowerId.AsleepPower) <= 0)
             {
                 s.Enemies[slot].Flags |= HotEnemyFlags.Awake;
                 RemovePowerById(ref s, rules, dealerSlot, HotPowerId.PlatingPower);
@@ -2009,8 +2010,9 @@ internal static class HotMonsters
                 {
                     GainMoveBlock(ref s, ref cold, rules, scratch, dealerSlot,
                         GetStaticInt(monsterDef, "BootUpBlock", IsDeadly(rules) ? 15 : 10));
+                    // 0.113.1 Axebot.cs:54,116: AiRegs[0] encodes (RespawnCount + 1) so 0 = unset fallback.
                     int respawnCount = s.Enemies[slot].AiRegs[0] > 0
-                        ? s.Enemies[slot].AiRegs[0]
+                        ? s.Enemies[slot].AiRegs[0] - 1
                         : GetStaticInt(monsterDef, "RespawnCount", 0);
                     int strGain = GetStaticInt(monsterDef, "BootUpStrGain", IsDeadly(rules) ? 4 : 3) * respawnCount;
                     if (strGain != 0)
@@ -2188,18 +2190,18 @@ internal static class HotMonsters
             case HotMonsterId.GremlinMerc:
                 if (moveId == "DOUBLE_SMASH_MOVE")
                 {
-                    if (!isBlitz) RecordThievery(ref s, rules, dealerSlot);
+                    if (!isBlitz && (s.Enemies[slot].Vital.Flags & HotCreatureFlags.Alive) != 0) RecordThievery(ref s, rules, dealerSlot);
                     ApplyPlayerDebuff(ref s, ref cold, rules, scratch, dealerSlot, HotPowerId.WeakPower, 2);
                     return true;
                 }
                 if (moveId == "GIMME_MOVE")
                 {
-                    if (!isBlitz) RecordThievery(ref s, rules, dealerSlot);
+                    if (!isBlitz && (s.Enemies[slot].Vital.Flags & HotCreatureFlags.Alive) != 0) RecordThievery(ref s, rules, dealerSlot);
                     return true;
                 }
                 if (moveId == "HEHE_MOVE")
                 {
-                    if (!isBlitz) RecordThievery(ref s, rules, dealerSlot);
+                    if (!isBlitz && (s.Enemies[slot].Vital.Flags & HotCreatureFlags.Alive) != 0) RecordThievery(ref s, rules, dealerSlot);
                     ApplySelf(ref s, ref cold, rules, scratch, dealerSlot, HotPowerId.StrengthPower, 2);
                     return true;
                 }
@@ -2454,8 +2456,22 @@ internal static class HotMonsters
             card.UpgradeLevel = 0;
             if (card.CardDefId < rules.Cards.Length)
             {
-                // Match 0.113.1 CardModel.DowngradeInternal (CardModel.cs:2336-2358).
+                // Match 0.114.0 DampenPower.cs:35 -> CardCmd.RemoveAllUpgrades / CardModel.RemoveAllUpgradesInternal.
                 HotCardDef def = rules.Cards[card.CardDefId];
+                if (def.CardId == HotCustomCardId.DingyDagger)
+                {
+                    // Subtract the exact upgrade Var0Delta added by UpgradeCard across levels 1..origUpg
+                    // so +0 reads canonical BaseDamage (7) and RemoveDampenCaster restores +origUpg cleanly.
+                    int upgDelta = 0;
+                    for (int u = 1; u <= origUpg; u++)
+                    {
+                        int gain = 3 + u;
+                        if (u == 1)
+                            gain -= (def.UpgradedDamage - def.BaseDamage);
+                        upgDelta += gain;
+                    }
+                    card.Var0Delta = (short)(card.Var0Delta - upgDelta);
+                }
                 card.BaseEnergyCost = def.BaseCost;
                 card.BaseStarCost = def.BaseStarCost;
                 card.LocalKeywordsMask = ((HotCardKeywordMask)def.BaseKeywords | card.KeywordsAddedOutsideMask)
@@ -2547,12 +2563,15 @@ internal static class HotMonsters
                 if (cardIdx < 0)
                     continue;
                 for (int u = 0; u < entry.OriginalUpgrade; u++)
-                    HotCombatEngine.UpgradeCard(ref s, rules, cardIdx);
+                    HotCombatEngine.UpgradeCard(ref s, rules, cardIdx, ref cold);
                 s.Cards[cardIdx].DampenOrigUpg = 0;
             }
 
-            HotColdSidecar updated = cold with { DampenEntries = null };
-            cold = updated.IsEmpty ? null : updated;
+            if (cold is not null)
+            {
+                HotColdSidecar updated = cold with { DampenEntries = null };
+                cold = updated.IsEmpty ? null : updated;
+            }
         }
 
         // Fallback sweep: restore any dampened card whose CardUid wasn't matched via DampenEntries.
@@ -2563,7 +2582,7 @@ internal static class HotMonsters
             if (origUpg == 0)
                 continue;
             for (int u = 0; u < origUpg; u++)
-                HotCombatEngine.UpgradeCard(ref s, rules, i);
+                HotCombatEngine.UpgradeCard(ref s, rules, i, ref cold);
             s.Cards[i].DampenOrigUpg = 0;
         }
     }
@@ -2596,8 +2615,7 @@ internal static class HotMonsters
         int steam = Math.Max(0, HotCombatEngine.GetPowerAmountById(in s, rules, ownerSlot, HotPowerId.SteamEruptionPower));
         s.Enemies[slot].AiRegs[1] = steam;
         RemovePowerById(ref s, rules, ownerSlot, HotPowerId.SteamEruptionPower);
-        s.Enemies[slot].SteamPhase = 2; // Explode next
-        ForceMonsterMove(ref s, rules, slot, "EXPLODE_MOVE");
+        s.Enemies[slot].SteamPhase = 2; // Explode next (resolved & logged in PrepareNextMove / RollNextMove)
     }
 
     private static void FakeUpgradeAllWitherCards(ref CombatHotState s, HotRules rules)
@@ -3093,6 +3111,10 @@ internal static class HotMonsters
         byte sourceSlot,
         bool defensive)
     {
+        // STS2 0.115.0 Fabricator.cs:112: guard spawn and MonsterAi RNG roll on live combat and living Fabricator.
+        if (HotCombatEngine.IsOverOrEnding(in s) || (s.Enemies[fabricatorSlot].Vital.Flags & HotCreatureFlags.Alive) == 0)
+            return;
+
         int previous = s.Enemies[fabricatorSlot].AiRegs[0];
         Span<int> candidates = stackalloc int[2];
         int candCount = 0;
@@ -3119,7 +3141,7 @@ internal static class HotMonsters
         SpawnMonster(ref s, ref cold, rules, scratch, botId, sourceSlot: sourceSlot, minion: true);
     }
 
-    private static void SpawnStockReplacementAxebot(
+    internal static void SpawnStockReplacementAxebot(
         ref CombatHotState s,
         ref HotColdSidecar? cold,
         HotRules rules,
@@ -3147,7 +3169,7 @@ internal static class HotMonsters
             axebotRespawnCount: respawnCount);
     }
 
-    private static void TriggerSurpriseSpawn(
+    internal static void TriggerSurpriseSpawn(
         ref CombatHotState s,
         ref HotColdSidecar? cold,
         HotRules rules,
@@ -3230,7 +3252,8 @@ internal static class HotMonsters
         int axebotRespawnCount = 0,
         int wrigglerSlotIndex = 0)
     {
-        if (s.EnemyCount >= HotLimits.MaxEnemies || s.RosterCount >= HotLimits.MaxEnemies)
+        if (s.RosterCount >= HotLimits.MaxEnemies
+            || (s.EnemyCount >= HotLimits.MaxEnemies && FindReclaimableEnemySlot(in s, rules, scratch, sourceSlot) < 0))
             return -1;
 
         ushort monsterDefId = FindMonsterDefId(rules, monsterId);
@@ -3279,10 +3302,22 @@ internal static class HotMonsters
         uint overrideCombatId = 0,
         bool applySurpriseHeistFromSource = false)
     {
-        if (s.EnemyCount >= HotLimits.MaxEnemies || s.RosterCount >= HotLimits.MaxEnemies)
+        if (s.RosterCount >= HotLimits.MaxEnemies)
             return -1;
 
-        byte newSlot = s.EnemyCount++;
+        byte newSlot;
+        if (s.EnemyCount < HotLimits.MaxEnemies)
+        {
+            newSlot = s.EnemyCount++;
+        }
+        else
+        {
+            int reclaimed = FindReclaimableEnemySlot(in s, rules, scratch, sourceSlot);
+            if (reclaimed < 0)
+                return -1;
+            newSlot = (byte)reclaimed;
+            PurgeReclaimedEnemySlotState(ref s, ref cold, rules, newSlot);
+        }
         byte newOwnerSlot = (byte)(3 + newSlot);
 
         ref HotEnemy enemy = ref s.Enemies[newSlot];
@@ -3305,8 +3340,8 @@ internal static class HotMonsters
         // Monster-specific initial private registers.
         if (monsterId == HotMonsterId.TwoTailedRat)
             enemy.AiRegs[0] = 2; // _turnsUntilSummonable starts at 2
-        else if (monsterId == HotMonsterId.Axebot && axebotRespawnCount > 0)
-            enemy.AiRegs[0] = axebotRespawnCount;
+        else if (monsterId == HotMonsterId.Axebot)
+            enemy.AiRegs[0] = Math.Max(0, axebotRespawnCount) + 1;
         else if (monsterId == HotMonsterId.Wriggler && wrigglerSlotIndex > 0)
             enemy.AiRegs[0] = wrigglerSlotIndex;
 
@@ -3423,14 +3458,19 @@ internal static class HotMonsters
         byte newEnemySlot,
         byte newOwnerSlot)
     {
-        if (rules.Dominion != HotDominionId.None)
-            HotFoolTarot.ApplyDominionOnEnemyAdded(ref s, ref cold, rules, scratch, newEnemySlot);
-
+        // STS2 0.114.0 Hook.AfterCreatureAddedToCombat -> CombatState.IterateHookListeners():
+        // Player relics (PhilosophersStone, FurCoat) run inside _allies BEFORE Modifiers -> RunModels -> Dominion.
         if (rules.HasRelic(HotRelicId.PhilosophersStone))
             HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, newOwnerSlot, 0, HotPowerId.StrengthPower, 1);
 
         if (rules.IsFurCoatActiveInCurrentRoom && rules.HasRelic(HotRelicId.FurCoat) && s.Enemies[newEnemySlot].Vital.CurrentHp > 1)
             s.Enemies[newEnemySlot].Vital.CurrentHp = 1;
+
+        if (rules.HasMurderousModifier)
+            HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, newOwnerSlot, 0xFF, HotPowerId.StrengthPower, 3);
+
+        if (rules.Dominion != HotDominionId.None)
+            HotFoolTarot.ApplyDominionOnEnemyAdded(ref s, ref cold, rules, scratch, newEnemySlot);
     }
 
     private static int GetEnemyEncounterSlotOrder(in CombatHotState s, HotRules rules, byte enemySlot)
@@ -3438,7 +3478,7 @@ internal static class HotMonsters
         string[] encSlots = rules.EncounterSlots;
         if (encSlots.Length == 0)
             return -1;
-        if (enemySlot < rules.EnemySlotNames.Length)
+        if (rules.IsRootEnemySlot(enemySlot, s.Enemies[enemySlot].Vital.CombatId))
         {
             string name = rules.EnemySlotNames[enemySlot];
             for (int i = 0; i < encSlots.Length; i++)
@@ -3679,68 +3719,6 @@ internal static class HotMonsters
     // Death Lifecycle Helpers
     // -------------------------------------------------------------------------
 
-    private static void TriggerCrabRageOnTeammates(
-        ref CombatHotState s,
-        ref HotColdSidecar? cold,
-        HotRules rules,
-        HotExecScratch scratch,
-        byte deadEnemySlot)
-    {
-        ushort crabDefId = rules.GetPowerDefId(HotPowerId.CrabRagePower);
-        if (crabDefId == 0)
-            return;
-
-        for (int r = 0; r < s.RosterCount; r++)
-        {
-            byte other = s.ActiveEnemyRoster[r];
-            if (other == deadEnemySlot || (s.Enemies[other].Vital.Flags & HotCreatureFlags.Alive) == 0)
-                continue;
-
-            byte otherOwnerSlot = (byte)(3 + other);
-            int idx = HotCombatEngine.FindPowerIndex(in s, otherOwnerSlot, crabDefId);
-            if (idx < 0 || s.Powers[idx].Amount <= 0)
-                continue;
-
-            HotCombatEngine.RemovePowerAt(ref s, idx);
-            s.ActiveHookMask = HotCombatEngine.RecomputeActiveHookMask(in s, rules);
-
-            HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, otherOwnerSlot, otherOwnerSlot, HotPowerId.StrengthPower, 6);
-            HotCombatEngine.GainBlock(ref s, ref cold, rules, scratch, otherOwnerSlot, 99, isCardBlock: false);
-        }
-    }
-
-    private static void TriggerRavenousOnTeammates(
-        ref CombatHotState s,
-        ref HotColdSidecar? cold,
-        HotRules rules,
-        HotExecScratch scratch,
-        byte deadEnemySlot,
-        bool applyStrength)
-    {
-        ushort ravenousDefId = rules.GetPowerDefId(HotPowerId.RavenousPower);
-        if (ravenousDefId == 0)
-            return;
-
-        for (int r = 0; r < s.RosterCount; r++)
-        {
-            byte other = s.ActiveEnemyRoster[r];
-            if (other == deadEnemySlot || (s.Enemies[other].Vital.Flags & HotCreatureFlags.Alive) == 0)
-                continue;
-
-            byte otherOwnerSlot = (byte)(3 + other);
-            int ravAmt = HotCombatEngine.GetPowerAmount(in s, otherOwnerSlot, ravenousDefId);
-            if (ravAmt <= 0)
-                continue;
-
-            ForceStunnedMove(ref s, rules, other, null);
-            if (applyStrength)
-            {
-                s.Enemies[other].Flags |= HotEnemyFlags.SkipNextMove | HotEnemyFlags.Stunned;
-                HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, otherOwnerSlot, otherOwnerSlot, HotPowerId.StrengthPower, ravAmt);
-            }
-        }
-    }
-
     private static void NotifyQueenOfAmalgamDeath(ref CombatHotState s, HotRules rules)
     {
         for (int r = 0; r < s.RosterCount; r++)
@@ -3757,52 +3735,6 @@ internal static class HotMonsters
             s.Enemies[eSlot].Flags |= HotEnemyFlags.AmalgamDied;
             if (string.Equals(GetEnemyMoveId(in s, rules, eSlot), "BURN_BRIGHT_FOR_ME_MOVE", StringComparison.Ordinal))
                 ForceMonsterMove(ref s, rules, eSlot, "ENRAGE_MOVE");
-        }
-    }
-
-    private static void UpdateSurroundedFacingAfterEnemyDeath(ref CombatHotState s, HotRules rules, byte deadEnemySlot)
-    {
-        ushort surroundedDefId = rules.GetPowerDefId(HotPowerId.SurroundedPower);
-        if (surroundedDefId == 0)
-            return;
-
-        int surIdx = HotCombatEngine.FindPowerIndex(in s, ownerSlot: 0, surroundedDefId);
-        if (surIdx < 0 || s.Powers[surIdx].Amount <= 0)
-            return;
-
-        ushort leftDefId = rules.GetPowerDefId(HotPowerId.BackAttackLeftPower);
-        ushort rightDefId = rules.GetPowerDefId(HotPowerId.BackAttackRightPower);
-        if (leftDefId == 0 && rightDefId == 0)
-            return;
-
-        int remainingCount = 0;
-        bool allLeft = true;
-        bool allRight = true;
-        byte firstRemainingOwner = 0;
-
-        for (int r = 0; r < s.RosterCount; r++)
-        {
-            byte other = s.ActiveEnemyRoster[r];
-            if (other == deadEnemySlot || (s.Enemies[other].Vital.Flags & HotCreatureFlags.Alive) == 0)
-                continue;
-
-            byte ownerSlot = (byte)(3 + other);
-            if (remainingCount == 0)
-                firstRemainingOwner = ownerSlot;
-            remainingCount++;
-
-            if (leftDefId == 0 || HotCombatEngine.GetPowerAmount(in s, ownerSlot, leftDefId) <= 0)
-                allLeft = false;
-            if (rightDefId == 0 || HotCombatEngine.GetPowerAmount(in s, ownerSlot, rightDefId) <= 0)
-                allRight = false;
-        }
-
-        if (remainingCount > 0 && (allLeft || allRight))
-        {
-            if (leftDefId != 0 && HotCombatEngine.GetPowerAmount(in s, firstRemainingOwner, leftDefId) > 0)
-                s.Powers[surIdx].Aux0 = 1; // SurroundedPower.Direction.Left
-            else if (rightDefId != 0 && HotCombatEngine.GetPowerAmount(in s, firstRemainingOwner, rightDefId) > 0)
-                s.Powers[surIdx].Aux0 = 2; // SurroundedPower.Direction.Right
         }
     }
 
@@ -3837,6 +3769,12 @@ internal static class HotMonsters
         }
 
         s.Enemies[slot].DeathPhase = HotDeathPhase.Reviving;
+        // STS2 0.113.1 IllusionPower.cs:88 calls SetMoveImmediate(state) with forceTransition: false.
+        if (s.Enemies[slot].CurrentMoveNode == SyntheticReviveNodeSentinel
+            || (machine != null && IsMoveTransitionBlocked(in s, machine, slot)))
+        {
+            return;
+        }
         s.Enemies[slot].Flags &= ~HotEnemyFlags.NeedsInitialRoll;
         s.Enemies[slot].AiRegs[3] = followUp >= 0 ? followUp + 1 : 0;
 
@@ -3879,59 +3817,7 @@ internal static class HotMonsters
         }
     }
 
-    private static void RefundPossessedStats(
-        ref CombatHotState s,
-        ref HotColdSidecar? cold,
-        HotRules rules,
-        HotExecScratch scratch,
-        byte deadSlot)
-    {
-        ushort posStrDef = rules.GetPowerDefId(HotPowerId.PossessStrengthPower);
-        if (posStrDef != 0)
-        {
-            int idx = HotCombatEngine.FindPowerIndex(in s, deadSlot, posStrDef);
-            if (idx >= 0 && s.Powers[idx].Aux0 < 0)
-            {
-                int refund = -s.Powers[idx].Aux0;
-                s.Powers[idx].Aux0 = 0;
-                HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, 0, 0xFF, HotPowerId.StrengthPower, refund);
-            }
-        }
-
-        ushort posSpdDef = rules.GetPowerDefId(HotPowerId.PossessSpeedPower);
-        if (posSpdDef != 0)
-        {
-            int idx = HotCombatEngine.FindPowerIndex(in s, deadSlot, posSpdDef);
-            if (idx >= 0 && s.Powers[idx].Aux0 < 0)
-            {
-                int refund = -s.Powers[idx].Aux0;
-                s.Powers[idx].Aux0 = 0;
-                HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, 0, 0xFF, HotPowerId.DexterityPower, refund);
-            }
-        }
-    }
-
-    private static void RecoverStolenResources(ref CombatHotState s, HotRules rules, byte deadSlot)
-    {
-        ushort swipeDefId = rules.GetPowerDefId(HotPowerId.SwipePower);
-        ushort heistDefId = rules.GetPowerDefId(HotPowerId.HeistPower);
-        if (swipeDefId == 0 && heistDefId == 0)
-            return;
-
-        int count = s.PowerCount;
-        for (int i = 0; i < count; i++)
-        {
-            ref readonly HotPower p = ref s.Powers[i];
-            if (p.OwnerSlot != deadSlot)
-                continue;
-            if (p.PowerDefId == swipeDefId && (p.AuxCardUid != 0 || p.Amount > 0))
-                s.OutstandingStolenCards = Math.Max(0, s.OutstandingStolenCards - 1);
-            else if (p.PowerDefId == heistDefId && p.Amount > 0)
-                s.OutstandingStolenGold = Math.Max(0, s.OutstandingStolenGold - p.Amount);
-        }
-    }
-
-    private static void CleanupApplierLinkedDebuffs(ref CombatHotState s, HotRules rules, byte deadSlot)
+    internal static void CleanupApplierLinkedDebuffs(ref CombatHotState s, HotRules rules, byte deadSlot)
     {
         ushort constrictDef = rules.GetPowerDefId(HotPowerId.ConstrictPower);
         ushort hexDef = rules.GetPowerDefId(HotPowerId.HexPower);
@@ -3972,7 +3858,7 @@ internal static class HotMonsters
             ClearCardAffliction(ref s, rules, HotAfflictionId.Hexed);
     }
 
-    private static bool ShouldEnemyBeRemovedFromCombatAfterDeath(in CombatHotState s, HotRules rules, byte ownerSlot)
+    internal static bool ShouldEnemyBeRemovedFromCombatAfterDeath(in CombatHotState s, HotRules rules, byte ownerSlot)
     {
         int count = s.PowerCount;
         for (int i = 0; i < count; i++)
@@ -3986,7 +3872,6 @@ internal static class HotMonsters
                 or HotPowerId.IllusionPower
                 or HotPowerId.ReattachPower
                 or HotPowerId.SteamEruptionPower
-                or HotPowerId.PainfulStabsPower
                 or HotPowerId.DieForYouPower)
             {
                 return false;
@@ -4050,7 +3935,6 @@ internal static class HotMonsters
             or HotPowerId.DieForYouPower
             or HotPowerId.IllusionPower
             or HotPowerId.MinionPower
-            or HotPowerId.PainfulStabsPower
             or HotPowerId.ReattachPower
             or HotPowerId.SteamEruptionPower);
 
@@ -4104,10 +3988,27 @@ internal static class HotMonsters
     // Move Forcing, State Log & General Helpers
     // -------------------------------------------------------------------------
 
-    internal static void ForceMonsterMove(ref CombatHotState s, HotRules rules, byte slot, string moveId)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IsMoveTransitionBlocked(in CombatHotState s, HotMonsterMachine machine, byte slot)
+    {
+        short cur = s.Enemies[slot].CurrentMoveNode;
+        if (cur == SyntheticReviveNodeSentinel)
+            return true;
+        return cur >= 0 && cur < machine.Nodes.Length && machine.Nodes[cur].MustPerformOnceBeforeRepeat;
+    }
+
+    internal static void ForceMonsterMove(
+        ref CombatHotState s,
+        HotRules rules,
+        byte slot,
+        string moveId,
+        bool forceTransition = false)
     {
         HotMonsterMachine? machine = rules.GetMonsterMachine(s.Enemies[slot].MonsterDefId);
         if (machine == null)
+            return;
+        // STS2 0.113.1 MonsterModel.cs:425-427: if (!NextMove.CanTransitionAway && !forceTransition) do not overwrite.
+        if (!forceTransition && IsMoveTransitionBlocked(in s, machine, slot))
             return;
         short nodeId = machine.FindNode(moveId);
         if (nodeId >= 0)
@@ -4124,12 +4025,22 @@ internal static class HotMonsters
             && ResolveMonsterId(rules.Monsters[mDefId]) == HotMonsterId.Tunneler
             && string.Equals(nextMoveId, "BITE_MOVE", StringComparison.Ordinal);
 
+        // 0.113.1 BurrowedPower.AfterBlockBroken calls Tunneler.GetStunned() -> IsStunned = true
+        // BEFORE CreatureCmd.Stun (cleared when STUNNED / StillDizzyMove executes at line 996).
+        if (isTunnelerStun)
+            s.Enemies[slot].Flags |= HotEnemyFlags.Stunned;
+
         HotMonsterMachine? machine = rules.GetMonsterMachine(mDefId);
         if (machine == null)
         {
-            s.Enemies[slot].Flags |= HotEnemyFlags.Stunned | HotEnemyFlags.SkipNextMove;
+            if (s.Enemies[slot].CurrentMoveNode != SyntheticReviveNodeSentinel)
+                s.Enemies[slot].Flags |= HotEnemyFlags.Stunned | HotEnemyFlags.SkipNextMove;
             return;
         }
+
+        // STS2 0.113.1 Creature.cs:542 StunInternal calls Monster.SetMoveImmediate(state) with forceTransition: false.
+        if (IsMoveTransitionBlocked(in s, machine, slot))
+            return;
 
         short stunnedNode = machine.FindNode("STUNNED");
         short followUp = nextMoveId != null
@@ -4142,10 +4053,6 @@ internal static class HotMonsters
         {
             s.Enemies[slot].CurrentMoveNode = stunnedNode;
             s.Enemies[slot].Flags &= ~HotEnemyFlags.NeedsInitialRoll;
-            // 0.113.1 BurrowedPower.AfterBlockBroken calls Tunneler.GetStunned() -> IsStunned = true
-            // (cleared when STUNNED / StillDizzyMove executes at line 975).
-            if (isTunnelerStun)
-                s.Enemies[slot].Flags |= HotEnemyFlags.Stunned;
             if (followUp >= 0)
                 s.Enemies[slot].AiRegs[3] = followUp + 1;
         }
@@ -4169,6 +4076,10 @@ internal static class HotMonsters
             ForceStunnedMove(ref s, rules, slot, null);
             return;
         }
+
+        // STS2 0.113.1 FlutterPower.cs:49 -> CreatureCmd.Stun -> Monster.SetMoveImmediate(state, forceTransition: false).
+        if (IsMoveTransitionBlocked(in s, machine, slot))
+            return;
 
         short cur = s.Enemies[slot].CurrentMoveNode;
         short stunnedNode = machine.FindNode("STUNNED");
@@ -4207,6 +4118,15 @@ internal static class HotMonsters
         ref HotEnemy enemy = ref s.Enemies[enemySlot];
         if (moveNodeId >= 0 && moveNodeId < 64)
             enemy.EverUsedMovesMask |= 1UL << moveNodeId;
+
+        if (HotCombatEngine.t_omitMonsterLogOverflow)
+        {
+            if (enemy.RecentMoveCount < HotLimits.MaxMonsterRecentMoves)
+                enemy.RecentMoves[enemy.RecentMoveCount++] = (byte)moveNodeId;
+            else
+                ShiftRecentMovesAppend(ref enemy, (byte)moveNodeId);
+            return;
+        }
 
         if (cold?.MonsterLogs is { Length: > 0 } existingLogs)
         {
@@ -4277,7 +4197,7 @@ internal static class HotMonsters
         HotColdSidecar? cold,
         out ushort[]? overflowLog)
     {
-        if (cold?.MonsterLogs is { Length: > 0 } logs)
+        if (!HotCombatEngine.t_omitMonsterLogOverflow && cold?.MonsterLogs is { Length: > 0 } logs)
         {
             for (int i = 0; i < logs.Length; i++)
             {
@@ -4303,7 +4223,7 @@ internal static class HotMonsters
                 || s.Enemies[slot].DeathPhase == HotDeathPhase.Reviving);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static HotMonsterId ResolveMonsterId(HotMonsterDef def)
+    internal static HotMonsterId ResolveMonsterId(HotMonsterDef def)
     {
         if (def.MonsterId != HotMonsterId.None)
             return def.MonsterId;
@@ -4354,10 +4274,118 @@ internal static class HotMonsters
             or HotMonsterId.DecimillipedeSegmentMiddle
             or HotMonsterId.DecimillipedeSegmentBack;
 
+    internal static bool HasPendingDeathContinuationPower(in CombatHotState s, HotRules rules, byte enemySlot)
+    {
+        byte ownerSlot = (byte)(3 + enemySlot);
+        if (HotCombatEngine.GetPowerAmountById(in s, rules, ownerSlot, HotPowerId.StockPower) > 0
+            || HotCombatEngine.GetPowerAmountById(in s, rules, ownerSlot, HotPowerId.SteamEruptionPower) > 0
+            || HotCombatEngine.GetPowerAmountById(in s, rules, ownerSlot, HotPowerId.InfestedPower) > 0
+            || HotCombatEngine.GetPowerAmountById(in s, rules, ownerSlot, HotPowerId.SurprisePower) > 0
+            || HotCombatEngine.GetPowerAmountById(in s, rules, ownerSlot, HotPowerId.AdaptablePower) > 0)
+        {
+            return true;
+        }
+        return HotCombatEngine.GetPowerAmountById(in s, rules, ownerSlot, HotPowerId.ReattachPower) > 0
+            && !AreAllOtherReattachSegmentsDead(in s, rules, enemySlot);
+    }
+
+    private static int FindReclaimableEnemySlot(in CombatHotState s, HotRules rules, HotExecScratch? scratch, byte sourceSlot)
+    {
+        int enemyCount = Math.Min((int)s.EnemyCount, HotLimits.MaxEnemies);
+        int rootCount = rules.EnemySlotNames.Length;
+        // Prefer reclaiming dead non-root slots first before reusing a dead root slot.
+        for (int pass = 0; pass < 2; pass++)
+        {
+            int start = pass == 0 ? rootCount : 0;
+            int end = pass == 0 ? enemyCount : Math.Min(rootCount, enemyCount);
+            for (int e = start; e < end; e++)
+            {
+                if ((s.Enemies[e].Vital.Flags & (HotCreatureFlags.Alive | HotCreatureFlags.ActiveInRoster)) != 0)
+                    continue;
+                if (s.Enemies[e].DeathPhase != HotDeathPhase.PermanentlyDead)
+                    continue;
+                byte ownerSlot = (byte)(3 + e);
+                if (ownerSlot == sourceSlot)
+                    continue;
+                if (scratch != null)
+                {
+                    if ((scratch.PerformingMoveEnemyMask & (1u << e)) != 0)
+                        continue;
+                    if ((scratch.AttackingCreatureSlotMask & (1u << ownerSlot)) != 0)
+                        continue;
+                    if ((scratch.DeferredDeathCleanupSlotMask & (1u << ownerSlot)) != 0)
+                        continue;
+                }
+                bool inRoster = false;
+                for (int r = 0; r < s.RosterCount; r++)
+                {
+                    if (s.ActiveEnemyRoster[r] == e)
+                    {
+                        inRoster = true;
+                        break;
+                    }
+                }
+                if (!inRoster)
+                    return e;
+            }
+        }
+        return -1;
+    }
+
+    private static void PurgeReclaimedEnemySlotState(
+        ref CombatHotState s,
+        ref HotColdSidecar? cold,
+        HotRules rules,
+        byte reclaimedSlot)
+    {
+        byte ownerSlot = (byte)(3 + reclaimedSlot);
+        int i = 0;
+        while (i < s.PowerCount)
+        {
+            if (s.Powers[i].OwnerSlot == ownerSlot)
+            {
+                HotCombatEngine.RemovePowerAt(ref s, i);
+                continue;
+            }
+            if (s.Powers[i].ApplierSlot == ownerSlot)
+                s.Powers[i].ApplierSlot = 0xFF;
+            i++;
+        }
+
+        if (!HotCombatEngine.t_omitMonsterLogOverflow && cold?.MonsterLogs is { Length: > 0 } existingLogs)
+        {
+            int removeIdx = -1;
+            for (int k = 0; k < existingLogs.Length; k++)
+            {
+                if (existingLogs[k].EnemySlot == reclaimedSlot)
+                {
+                    removeIdx = k;
+                    break;
+                }
+            }
+            if (removeIdx >= 0)
+            {
+                HotMonsterStateLogOverflow[]? nextLogs = null;
+                if (existingLogs.Length > 1)
+                {
+                    nextLogs = new HotMonsterStateLogOverflow[existingLogs.Length - 1];
+                    if (removeIdx > 0)
+                        Array.Copy(existingLogs, 0, nextLogs, 0, removeIdx);
+                    if (removeIdx + 1 < existingLogs.Length)
+                        Array.Copy(existingLogs, removeIdx + 1, nextLogs, removeIdx, existingLogs.Length - removeIdx - 1);
+                }
+                HotColdSidecar updated = cold with { MonsterLogs = nextLogs };
+                cold = updated.IsEmpty ? null : updated;
+            }
+        }
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool HasFreeEncounterSlot(in CombatHotState s, HotRules rules)
     {
-        if (s.EnemyCount >= HotLimits.MaxEnemies || s.RosterCount >= HotLimits.MaxEnemies)
+        if (s.RosterCount >= HotLimits.MaxEnemies)
+            return false;
+        if (s.EnemyCount >= HotLimits.MaxEnemies && FindReclaimableEnemySlot(in s, rules, scratch: null, sourceSlot: 0xFF) < 0)
             return false;
         int limit = rules.EncounterSlots.Length > 0 ? rules.EncounterSlots.Length : 5;
         return s.RosterCount < limit;
@@ -4381,7 +4409,7 @@ internal static class HotMonsters
         {
             byte eSlot = s.ActiveEnemyRoster[r];
             bool aliveOrReviving = (s.Enemies[eSlot].Vital.Flags & HotCreatureFlags.Alive) != 0
-                || s.Enemies[eSlot].DeathPhase == HotDeathPhase.Reviving;
+                || s.Enemies[eSlot].DeathPhase is HotDeathPhase.Reviving or HotDeathPhase.PendingDeathContinuation;
             if (!aliveOrReviving)
                 continue;
             if (minionDefId == 0 || HotCombatEngine.GetPowerAmount(in s, (byte)(3 + eSlot), minionDefId) <= 0)
@@ -4390,7 +4418,7 @@ internal static class HotMonsters
         return false;
     }
 
-    private static void RemoveFromActiveEnemyRoster(ref CombatHotState s, byte enemySlot)
+    internal static void RemoveFromActiveEnemyRoster(ref CombatHotState s, byte enemySlot)
     {
         int rosterCount = s.RosterCount;
         int write = 0;
@@ -4407,14 +4435,23 @@ internal static class HotMonsters
 
     private static void RemoveAllPowersExceptMinion(ref CombatHotState s, HotRules rules, byte ownerSlot)
     {
+        // STS2 0.113.1 ToughEgg.cs:161 preserves both MinionPower and ImpaledPower across HatchMove.
         ushort minionDefId = rules.GetPowerDefId(HotPowerId.MinionPower);
+        ushort impaledDefId = rules.GetPowerDefId(HotPowerId.ImpaledPower);
         int i = 0;
         while (i < s.PowerCount)
         {
-            if (s.Powers[i].OwnerSlot == ownerSlot && s.Powers[i].PowerDefId != minionDefId)
+            ushort powerDefId = s.Powers[i].PowerDefId;
+            if (s.Powers[i].OwnerSlot == ownerSlot
+                && (minionDefId == 0 || powerDefId != minionDefId)
+                && (impaledDefId == 0 || powerDefId != impaledDefId))
+            {
                 HotCombatEngine.RemovePowerAt(ref s, i);
+            }
             else
+            {
                 i++;
+            }
         }
         s.ActiveHookMask = HotCombatEngine.RecomputeActiveHookMask(in s, rules);
     }

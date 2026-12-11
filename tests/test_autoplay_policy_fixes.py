@@ -966,3 +966,29 @@ def test_character_select_embarks_without_a_random_entry() -> None:
     operation = planner.plan(context)
 
     assert operation is not None and operation.action_type == "embark"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("targets, expected", [
+    (["DEFEND_SILENT", "STRIKE_SILENT"], [3, 1]),
+    (["STRIKE_SILENT", "STRIKE_SILENT"], [1, 2]),
+])
+def test_solver_multi_select_preserves_second_target_and_duplicates(targets, expected):
+    planner = STS2HeuristicPlanner()
+    context = _selection_context(cards=_LIVE_SELECTION_CARDS, actions=["select_deck_card"])
+    context["pending_card_choice_ids"] = targets
+    context["pending_card_choice_id"] = targets[0]
+    for index in expected:
+        # Two planning paths and repeated ticks must not consume a choice before dispatch.
+        for _ in range(3):
+            operation = planner.plan(context)
+            assert operation.kwargs["option_index"] == index
+        planner.note_selection_option_pressed(index)
+
+
+@pytest.mark.unit
+def test_legacy_solver_single_choice_remains_supported():
+    planner = STS2HeuristicPlanner()
+    context = _selection_context(cards=_LIVE_SELECTION_CARDS, actions=["select_deck_card"])
+    context["pending_card_choice_id"] = "DEFEND_SILENT"
+    assert planner.plan(context).kwargs["option_index"] == 3

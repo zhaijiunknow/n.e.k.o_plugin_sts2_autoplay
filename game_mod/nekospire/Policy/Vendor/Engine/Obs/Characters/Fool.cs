@@ -51,7 +51,7 @@ public sealed partial class Observation
             _f[7] = PlayedWah(me) ? 1 : 0;
             _f[8] = PlayedCho(me) ? 1 : 0;
             _f[9] = PlayedKi(me) ? 1 : 0;
-            _f[10] = MegaCrit.Sts2.Core.Commands.MelodyCmd.MelodiesThisTurn(me);
+            _f[10] = NekoComm.Game.GameApiCompat.MelodyCount(me);
             _f[11] = MelodyCardsPlayedThisTurn(me);
             Emit(null, TokenKind.CombatStat, 0, Zone.Ally, playerTok, 0);
         }
@@ -107,7 +107,7 @@ public sealed partial class Observation
             var cs = me.Creature.CombatState!;
             var props = MegaCrit.Sts2.Core.ValueProps.ValueProp.Unblockable | MegaCrit.Sts2.Core.ValueProps.ValueProp.Unpowered | MegaCrit.Sts2.Core.ValueProps.ValueProp.Move;
             decimal d = card.DynamicVars.HpLoss.BaseValue;
-            d = MegaCrit.Sts2.Core.Hooks.Hook.ModifyHpLost(cs.RunState, cs, me.Creature, d, props, me.Creature, card, MegaCrit.Sts2.Core.Hooks.HpLossHookPhase.All, out _);
+            d = NekoComm.Game.GameApiCompat.ModifyHpLost(cs.RunState, cs, me.Creature, d, props, me.Creature, card, MegaCrit.Sts2.Core.Hooks.HpLossHookPhase.All, out _);
             return MathF.Floor((float)d);
         }
         catch { return 0; }

@@ -208,7 +208,7 @@ internal static class HotImportSupport
         string vars = string.Join(';', card.DynamicVars
             .OrderBy(static item => item.Key, StringComparer.Ordinal)
             .Where(item => IsSemanticVar(card, item.Key, item.Value))
-            .Select(static item => $"{item.Key}={item.Value.BaseValue}"));
+            .Select(static item => $"{item.Key}={HotContinuationStamp.FormatNormalizedDecimal(item.Value.BaseValue)}"));
         string keywords = string.Join(',', card.GetKeywordsWithSources(KeywordSources.Local).Order());
 
         StringBuilder key = new(192);
@@ -264,8 +264,6 @@ internal static class HotImportSupport
 
         key.Append("|keywordsAdded=").AppendJoin(',', GameRef.Get<HashSet<MegaCrit.Sts2.Core.Entities.Cards.CardKeyword>>(card, "_keywordsAddedFromOutside").Order());
         key.Append("|keywordsRemoved=").AppendJoin(',', GameRef.Get<HashSet<MegaCrit.Sts2.Core.Entities.Cards.CardKeyword>>(card, "_keywordsRemovedFromOutside").Order());
-        if (card is TheShot shot)
-            key.Append("|florescence=").Append(GameRef.Get<decimal>(shot, "_cardsExhaustedByFlorescence"));
         if (card is ShowOff showOff)
             key.Append("|showOff=").Append(showOff.CurrentAim).Append(':').Append(showOff.IncreasedAim);
         key.Append("|dupe=").Append(card.IsDupe);

@@ -7,6 +7,6 @@
     <DefineConstants Condition="'$(LegacyApi)' == 'true'">$(DefineConstants);LEGACY_API</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../nekospire/Game/GameApiCompat.cs" Link="GameApiCompat.cs" />
+    <Compile Include="../nekospire/Game/GameApiCompat*.cs" Link="%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

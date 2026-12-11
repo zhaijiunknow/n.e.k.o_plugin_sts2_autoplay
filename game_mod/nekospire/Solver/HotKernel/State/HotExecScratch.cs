@@ -12,6 +12,25 @@ internal enum HotChoiceKind : byte
     GeneratedCard = 5,
 }
 
+internal enum HotChoiceIntent : byte
+{
+    Unknown = 0,
+    Discard = 1,
+    DiscardAndDraw = 2,
+    Exhaust = 3,
+    PutOnDrawTop = 4,
+    Transform = 5,
+    Upgrade = 6,
+    Retain = 7,
+    Copy = 8,
+    Discount = 9,
+    MakeEthereal = 10,
+    MakeSly = 11,
+    AutoPlay = 12,
+    ToHand = 13,
+    CurseExhaustElseDiscard = 14,
+}
+
 [Flags]
 internal enum HotChoiceGroupFlags : byte
 {
@@ -63,6 +82,7 @@ internal sealed class HotExecScratch
     public int ChoiceCursor;
     public bool NeedsChoice;
     public HotChoiceKind PendingChoiceKind;
+    public HotChoiceIntent PendingChoiceIntent;
     public ushort PendingChoiceSourceCardDefId;
     public byte PendingChoiceMin;
     public byte PendingChoiceMax;
@@ -76,12 +96,37 @@ internal sealed class HotExecScratch
     public int ActiveDrawDepth;
     public int PendingPowerChangeCount;
     public int LastStarsSpent;
+    public bool InPlayerTurnSetup;
+    public bool TurnSetupTakingExtraTurn;
+    public bool TurnSetupSideStartDone;
     public int CurrentPlayIndex;
     public int CurrentPlayTargetSlot;
+    // STS2 0.114.0 UnmovablePower: 0 or 1 indicating whether the active CardPlay has already
+    // incremented HotCounterSlot.CardBlockGainsThisTurn (saved/restored across nested AutoPlays).
     public int CardBlockGainsInCurrentPlay;
     public bool UnblockedDamageThisPlay;
     public bool AttackActive;
     public uint AttackUnblockedEnemyMask;
+    // STS2 0.114.0 Creature.IsAttacking / MonsterModel.IsPerformingMove deferred death cleanup:
+    //   AttackingCreatureSlotMask: bit (1u << slot) set while slot (0=Player, 1=Osty, 2=Wuppy, 3..18=Enemies)
+    //     is executing AttackCommand.Execute (save/restore previous bit for nested attacks).
+    //   PerformingMoveEnemyMask: bit (1u << enemySlot) set while enemySlot (0..15) executes PerformMove.
+    //   DeferredDeathCleanupSlotMask: bit (1u << slot) set when Kill defers RemoveAllPowersAfterDeath /
+    //     RemoveCreature / DeactivateHooks until the active attack or monster move completes.
+    public uint AttackingCreatureSlotMask;
+    public uint PerformingMoveEnemyMask;
+    public uint DeferredDeathCleanupSlotMask;
+    // Monotonic per-action AttackCommand sequence IDs so powers (e.g. QuietusPower) can latch a
+    // specific AttackCommand instance across nested attacks and remove themselves in AfterAttack.
+    public int NextAttackCommandSeq;
+    public int ActiveAttackCommandSeq;
+    // Non-null only inside WhisperingEarring's Turn-1 Vakuu auto-play loop so RequestChoice* resolves
+    // deterministically via VakuuCardSelector order (first matching option) without pausing search.
+    public HotRules? VakuuAutoSelectRules;
+    // Persistent worker-level opt-in (NOT cleared by BeginAction): when true (only when HotRules.CanOmitMonsterLogOverflow
+    // proves RecentMoves[8] + EverUsedMovesMask is a 100% exact sufficient statistic for every monster machine),
+    // skips COW heap allocation of HotColdSidecar.MonsterLogs past turn 8 during search & rollouts.
+    public bool OmitMonsterLogOverflow;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void BeginChoiceGroup(HotChoiceGroupFlags flags = HotChoiceGroupFlags.None)
@@ -106,6 +151,7 @@ internal sealed class HotExecScratch
         ChoiceCursor = 0;
         NeedsChoice = false;
         PendingChoiceKind = HotChoiceKind.None;
+        PendingChoiceIntent = HotChoiceIntent.Unknown;
         PendingChoiceSourceCardDefId = 0;
         PendingChoiceMin = 0;
         PendingChoiceMax = 0;
@@ -117,11 +163,20 @@ internal sealed class HotExecScratch
         ActiveDrawDepth = 0;
         PendingPowerChangeCount = 0;
         LastStarsSpent = 0;
+        InPlayerTurnSetup = false;
+        TurnSetupTakingExtraTurn = false;
+        TurnSetupSideStartDone = false;
         CurrentPlayIndex = 0;
         CurrentPlayTargetSlot = -1;
         CardBlockGainsInCurrentPlay = 0;
         UnblockedDamageThisPlay = false;
         AttackActive = false;
         AttackUnblockedEnemyMask = 0;
+        AttackingCreatureSlotMask = 0;
+        PerformingMoveEnemyMask = 0;
+        DeferredDeathCleanupSlotMask = 0;
+        NextAttackCommandSeq = 0;
+        ActiveAttackCommandSeq = 0;
+        VakuuAutoSelectRules = null;
     }
 }

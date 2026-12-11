@@ -83,12 +83,12 @@ internal static class HotContinuationStamp
             ref readonly HotEnemy enemy = ref state.Enemies[enemySlot];
             string monsterEntry = enemy.MonsterDefId > 0 && enemy.MonsterDefId < rules.Monsters.Length
                 ? rules.Monsters[enemy.MonsterDefId].Entry
-                : (enemySlot < rules.EnemyMonsterEntries.Length
+                : (rules.IsRootEnemySlot(enemySlot, enemy.Vital.CombatId) && enemySlot < rules.EnemyMonsterEntries.Length
                     ? rules.EnemyMonsterEntries[enemySlot]
                     : "null");
             string slotName = resolvedSlotNames != null
                 ? resolvedSlotNames[enemySlot]
-                : (enemySlot < rules.EnemySlotNames.Length ? rules.EnemySlotNames[enemySlot] : "-");
+                : (rules.IsRootEnemySlot(enemySlot, enemy.Vital.CombatId) ? rules.EnemySlotNames[enemySlot] : "-");
             string moveId = ResolveMoveId(rules, enemy.MonsterDefId, enemy.CurrentMoveNode);
 
             text.Append(";E").Append(idx).Append('=')
@@ -170,6 +170,12 @@ internal static class HotContinuationStamp
                 int activations = (rs.PreviousOrAux >> 16) & 0xFFFF;
                 text.Append(activations).Append("/0");
             }
+            else if (def.SpecialKind == HotRelicSpecialKind.EmotionChip)
+            {
+                text.Append(rs.Current != 0 ? 1 : 0)
+                    .Append('/')
+                    .Append(HotRelics.DecodeEmotionChipThisTurn(in rs, state.PlayerTurnNumber));
+            }
             else
             {
                 text.Append(rs.Current).Append('/').Append(rs.PreviousOrAux);
@@ -213,7 +219,8 @@ internal static class HotContinuationStamp
             .Append(state.Fool.MelodyFinished[0]).Append(',')
             .Append(state.Fool.MelodyFinished[1]).Append(',')
             .Append(state.Fool.MelodyFinished[2]).Append('/')
-            .Append(state.Fool.MelodyCardsFinished);
+            .Append(state.Fool.MelodyCardsFinished)
+            .Append("/r").Append(state.Fool.MelodyResets);
 
         // 15. ShowOff (;showOff=)
         text.Append(";showOff=");
@@ -240,10 +247,8 @@ internal static class HotContinuationStamp
         text.Append(";arrows=");
         for (int i = 0; i < state.ArrowCount; i++)
         {
-            ushort packed = state.Fool.Arrows[i];
-            int status = packed & 0xF;
-            int destroy = (packed & 0x10) != 0 ? 1 : 0;
-            text.Append(status).Append(':').Append(destroy).Append(',');
+            int status = state.Fool.Arrows[i] & HotFoolState.ArrowStatusMask;
+            text.Append(status).Append(',');
         }
 
         text.Append(";impaled=");
@@ -269,11 +274,8 @@ internal static class HotContinuationStamp
                 case HotPowerSpecialKind.Encore:
                     text.Append("Encore:").Append(p.Aux0).Append('/');
                     break;
-                case HotPowerSpecialKind.Yah:
-                    text.Append("Yah:").Append((p.Flags & HotPowerFlags.BoolAux) != 0 ? 1 : 0).Append('/');
-                    break;
                 case HotPowerSpecialKind.Lullaby:
-                    text.Append("Lullaby:").Append((p.Flags & HotPowerFlags.BoolAux) != 0 ? 1 : 0).Append('/');
+                    text.Append("Lullaby:").Append(p.Aux0).Append('/');
                     break;
             }
         }
@@ -493,7 +495,8 @@ internal static class HotContinuationStamp
 
         for (int i = 0; i < def.OrderedVarNames.Length; i++)
         {
-            text.Append(def.OrderedVarNames[i]).Append('=').Append(HotRules.GetCardVarValue(in card, def, i));
+            text.Append(def.OrderedVarNames[i]).Append('=');
+            AppendNormalizedDecimal(text, HotRules.GetCardVarValue(in card, def, i, cold));
             if (def.OrderedVarStrings != null && def.OrderedVarStrings[i] is { } strVal)
                 text.Append(':').Append(strVal);
             text.Append(',');
@@ -584,9 +587,7 @@ internal static class HotContinuationStamp
         text.Append("|keywordsRemoved=");
         AppendKeywordMask(text, card.KeywordsRemovedOutsideMask);
 
-        if (def.PrivateKind == HotCardPrivateKind.TheShot)
-            text.Append("|florescence=").Append(card.CardPrivate);
-        else if (def.PrivateKind == HotCardPrivateKind.ShowOff)
+        if (def.PrivateKind == HotCardPrivateKind.ShowOff)
         {
             short currentAim = (short)(card.CardPrivate & 0xFFFF);
             short increasedAim = (short)((card.CardPrivate >> 16) & 0xFFFF);
@@ -636,6 +637,35 @@ internal static class HotContinuationStamp
         return text.ToString();
     }
 
+    /// <summary>
+    /// Formats a <see cref="decimal"/> with trailing fractional zeros stripped using
+    /// <see cref="CultureInfo.InvariantCulture"/> so live STS2 <c>DynamicVar.BaseValue</c>
+    /// values (e.g. <c>19.00m</c> from multiplicative damage/block hooks) match scale-0
+    /// simulated values (<c>19m</c>) verbatim.
+    /// </summary>
+    public static string FormatNormalizedDecimal(decimal value)
+    {
+        if (value == 0m)
+            return "0";
+        decimal normalized = value.Scale == 0 ? value : value / 1.0000000000000000000000000000m;
+        return normalized.ToString(CultureInfo.InvariantCulture);
+    }
+
+    private static void AppendNormalizedDecimal(StringBuilder text, decimal value)
+    {
+        if (value == 0m)
+        {
+            text.Append('0');
+            return;
+        }
+        decimal normalized = value.Scale == 0 ? value : value / 1.0000000000000000000000000000m;
+        Span<char> buffer = stackalloc char[32];
+        if (normalized.TryFormat(buffer, out int written, ReadOnlySpan<char>.Empty, CultureInfo.InvariantCulture))
+            text.Append((ReadOnlySpan<char>)buffer[..written]);
+        else
+            text.Append(normalized.ToString(CultureInfo.InvariantCulture));
+    }
+
     private static void AppendChoiceCardKey(
         StringBuilder text,
         in HotCard card,
@@ -662,7 +692,8 @@ internal static class HotContinuationStamp
         for (int i = 0; i < def.OrderedVarNames.Length; i++)
         {
             if (i > 0) text.Append(';');
-            text.Append(def.OrderedVarNames[i]).Append('=').Append(HotRules.GetCardVarValue(in card, def, i));
+            text.Append(def.OrderedVarNames[i]).Append('=');
+            AppendNormalizedDecimal(text, HotRules.GetCardVarValue(in card, def, i, cold));
         }
         text.Append('|');
         if (card.EnchId == 0)
@@ -706,7 +737,7 @@ internal static class HotContinuationStamp
         switch (kind)
         {
             case HotRelicSpecialKind.BeatingRemnant:
-                text.Append(((decimal)rs.Current).ToString(CultureInfo.InvariantCulture));
+                AppendNormalizedDecimal(text, rs.Current);
                 break;
             case HotRelicSpecialKind.JossPaper:
                 if (rs.PreviousOrAux == 0)
@@ -759,7 +790,8 @@ internal static class HotContinuationStamp
             {
                 string varName = def.OrderedVarNames[v];
                 decimal val = ResolvePowerVarValue(in p, def, v, varName);
-                text.Append(varName).Append('=').Append(val);
+                text.Append(varName).Append('=');
+                AppendNormalizedDecimal(text, val);
                 if (def.OrderedVarStrings != null && def.OrderedVarStrings[v] is { } strVal)
                     text.Append(':').Append(strVal);
                 text.Append(',');
@@ -791,7 +823,7 @@ internal static class HotContinuationStamp
                         int srcIdx = FindCardIndexByUid(in state, p.AuxCardUid);
                         if (srcIdx >= 0)
                         {
-                            HotCard nmCard = PrepareNightmareSelectedCard(in state.Cards[srcIdx], cold, out HotColdSidecar? nmCold);
+                            HotCard nmCard = PrepareNightmareSelectedCard(in state.Cards[srcIdx], cold, rules, out HotColdSidecar? nmCold);
                             AppendCard(text, in nmCard, nmCold, rules);
                         }
                         else if (p.Aux0 > 0 && p.Aux0 < rules.Cards.Length)
@@ -838,9 +870,9 @@ internal static class HotContinuationStamp
                 break;
 
             case HotPowerId.SlowPower:
-                if (string.Equals(varName, "SlowAmount", StringComparison.Ordinal) && p.Aux0 > 0)
+                if (string.Equals(varName, "SlowAmount", StringComparison.Ordinal))
                     return p.Aux0;
-                if (string.Equals(varName, "DisplayAmount", StringComparison.Ordinal) && p.Aux0 > 0)
+                if (string.Equals(varName, "DisplayAmount", StringComparison.Ordinal))
                     return p.Aux0 * 10m;
                 break;
 
@@ -865,13 +897,8 @@ internal static class HotContinuationStamp
                 break;
 
             case HotPowerId.MonologuePower:
-                if (string.Equals(varName, "StrengthApplied", StringComparison.Ordinal) && p.Aux1 > 0)
+                if (string.Equals(varName, "StrengthApplied", StringComparison.Ordinal))
                     return p.Aux1;
-                break;
-
-            case HotPowerId.MythicFormPower:
-                if (string.Equals(varName, "Upgraded", StringComparison.Ordinal) && p.Aux0 > 0)
-                    return p.Aux0;
                 break;
 
             case HotPowerId.EncorePower:
@@ -906,6 +933,7 @@ internal static class HotContinuationStamp
     private static HotCard PrepareNightmareSelectedCard(
         in HotCard source,
         HotColdSidecar? cold,
+        HotRules rules,
         out HotColdSidecar? adjustedCold)
     {
         // Match NightmarePower.SetSelectedCard: CreateClone() + ClearAffliction() + EndOfTurnCleanup().
@@ -915,11 +943,13 @@ internal static class HotContinuationStamp
             | HotCardFlags.ExhaustOnNextPlay
             | HotCardFlags.SingleTurnRetain
             | HotCardFlags.IsSlyThisTurn
-            | HotCardFlags.IsDupe);
+            | HotCardFlags.IsDupe
+            | HotCardFlags.FetchPlayedThisTurn);
         copy.Flags |= HotCardFlags.IsClone;
         copy.AfflId = 0;
         copy.AfflAmt = 0;
         copy.ExtraReplayThisTurn = 0;
+        HotCombatEngine.ClearPerInstanceHistoryOnClone(ref copy, rules);
 
         if ((copy.Flags & HotCardFlags.HasCostOverflow) == 0)
         {
@@ -950,7 +980,7 @@ internal static class HotContinuationStamp
                     continue;
                 HotEnergyCostMod[] keptEnergy = Array.FindAll(overflows[i].EnergyMods, static m => !m.ClearsOnTurnEnd);
                 HotTempStarCost[] keptStars = Array.FindAll(overflows[i].TempStarCosts, static t => !t.ClearsWhenTurnEnds);
-                adjustedCold = new HotColdSidecar(CostOverflow: [new HotCardCostOverflow(copy.CardUid, keptEnergy, keptStars)]);
+                adjustedCold = cold with { CostOverflow = [new HotCardCostOverflow(copy.CardUid, keptEnergy, keptStars)] };
                 return copy;
             }
         }
@@ -982,7 +1012,7 @@ internal static class HotContinuationStamp
         {
             byte eSlot = state.ActiveEnemyRoster[i];
             orderedRoster[i] = eSlot;
-            if (eSlot >= rules.EnemySlotNames.Length)
+            if (!rules.IsRootEnemySlot(eSlot, state.Enemies[eSlot].Vital.CombatId))
                 hasSummoned = true;
         }
 
@@ -994,11 +1024,11 @@ internal static class HotContinuationStamp
         string[] encounterSlots = rules.EncounterSlots;
         ulong occupiedMask = 0UL;
 
-        // Pass 1: root enemies keep their exact captured SlotName.
+        // Pass 1: surviving root enemies (matching root CombatId) keep their exact captured SlotName.
         for (int i = 0; i < rosterCount; i++)
         {
             byte eSlot = orderedRoster[i];
-            if (eSlot < rules.EnemySlotNames.Length)
+            if (rules.IsRootEnemySlot(eSlot, state.Enemies[eSlot].Vital.CombatId))
             {
                 string name = rules.EnemySlotNames[eSlot];
                 slotNames[eSlot] = name;
@@ -1006,11 +1036,11 @@ internal static class HotContinuationStamp
             }
         }
 
-        // Pass 2: summoned enemies with an explicit encounter slot index recorded in AiRegs[2] (1-based).
+        // Pass 2: summoned enemies (including reclaimed root slots) with an explicit encounter slot index in AiRegs[2] (1-based).
         for (int i = 0; i < rosterCount; i++)
         {
             byte eSlot = orderedRoster[i];
-            if (eSlot < rules.EnemySlotNames.Length || slotNames[eSlot] != null)
+            if (slotNames[eSlot] != null)
                 continue;
             int encodedSlot = state.Enemies[eSlot].AiRegs[2];
             if (encodedSlot > 0 && encodedSlot <= encounterSlots.Length)
@@ -1022,7 +1052,7 @@ internal static class HotContinuationStamp
             }
         }
 
-        // Pass 3: deterministic STS2 0.113.1 fallback in ascending enemySlot (spawn) order.
+        // Pass 3: deterministic STS2 0.114.0 fallback in ascending spawn (CombatId) order.
         Span<byte> unresolved = stackalloc byte[HotLimits.MaxEnemies];
         int unresolvedCount = 0;
         for (int i = 0; i < rosterCount; i++)
@@ -1031,12 +1061,13 @@ internal static class HotContinuationStamp
             if (slotNames[eSlot] == null)
                 unresolved[unresolvedCount++] = eSlot;
         }
-        // Sort unresolved by ascending enemySlot (exact spawn order) before claiming free encounter slots.
+        // Sort unresolved by ascending CombatId (exact spawn order, even across reclaimed root slots).
         for (int i = 1; i < unresolvedCount; i++)
         {
             byte key = unresolved[i];
+            uint keyCombatId = state.Enemies[key].Vital.CombatId;
             int j = i - 1;
-            while (j >= 0 && unresolved[j] > key)
+            while (j >= 0 && state.Enemies[unresolved[j]].Vital.CombatId > keyCombatId)
             {
                 unresolved[j + 1] = unresolved[j];
                 j--;
@@ -1277,7 +1308,7 @@ internal static class HotContinuationStamp
                 int targetTag = (ownerSlot - 3) + 1;
                 for (int a = 0; a < state.ArrowCount; a++)
                 {
-                    int impaledTag = (state.Fool.Arrows[a] >> 5) & 0x1F;
+                    int impaledTag = (state.Fool.Arrows[a] >> HotFoolState.ArrowEnemyShift) & HotFoolState.ArrowEnemyMask;
                     if (impaledTag == targetTag)
                         text.Append(a).Append(',');
                 }

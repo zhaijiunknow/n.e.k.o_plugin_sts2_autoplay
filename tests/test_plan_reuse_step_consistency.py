@@ -58,6 +58,7 @@ _REQUIRED_KEYS = (
     "plan_origin",
     "plan_fetch_signature",
     "pending_card_choice_id",
+    "pending_card_choice_ids",
     "solver_step_index",
 )
 
@@ -70,6 +71,7 @@ class _StubState:
 
     def __init__(self, step_index):
         self.pending_card_choice_id = None
+        self.pending_card_choice_ids = ["DEFEND", "STRIKE"]
         self.solver_step_index = step_index
 
 

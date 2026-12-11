@@ -114,7 +114,7 @@ internal static partial class HotCombatEngine
 
                 case HotCardOpKind.Attack:
                 {
-                    if (IsOverOrEnding(in s) || !IsValidEnemyTarget(in s, targetEnemySlot))
+                    if (IsOverOrEnding(in s) || (uint)targetEnemySlot >= (uint)s.EnemyCount)
                         break;
 
                     int dmg = ResolveOpAmount(op, in playedCard, cardDef, potionPrimaryValue);
@@ -159,7 +159,7 @@ internal static partial class HotCombatEngine
                     if (IsOverOrEnding(in s)
                         || (s.CombatFlags & HotCombatFlags.HasOsty) == 0
                         || (s.Osty.Flags & HotCreatureFlags.Alive) == 0
-                        || !IsValidEnemyTarget(in s, targetEnemySlot))
+                        || (uint)targetEnemySlot >= (uint)s.EnemyCount)
                     {
                         break;
                     }
@@ -203,8 +203,9 @@ internal static partial class HotCombatEngine
                     else if (applied != 0 && cardDef != null && cardDef.CardId == HotCustomCardId.ToricToughness)
                     {
                         decimal blockDec = t_lastGainBlockDecimal;
-                        int blockFloor = (int)blockDec;
-                        int blockHundredths = (int)Math.Round(blockDec * 100m, MidpointRounding.AwayFromZero);
+                        int blockFloor = (int)Math.Clamp(blockDec, 0m, int.MaxValue);
+                        decimal scaled = Math.Round(blockDec * 100m, MidpointRounding.AwayFromZero);
+                        int blockHundredths = scaled >= 0m && scaled <= int.MaxValue ? (int)scaled : 0;
                         for (int pIdx = s.PowerCount - 1; pIdx >= 0; pIdx--)
                         {
                             if (s.Powers[pIdx].OwnerSlot == 0 && s.Powers[pIdx].PowerDefId == powerDefId)
@@ -213,6 +214,20 @@ internal static partial class HotCombatEngine
                                 s.Powers[pIdx].Aux1 = blockHundredths;
                                 break;
                             }
+                        }
+                    }
+                    else if (applied > 0 && powerDefId < rules.Powers.Length)
+                    {
+                        HotPowerId appliedPowerId = rules.Powers[powerDefId].PowerId;
+                        if (appliedPowerId == HotPowerId.RoyaltiesPower)
+                        {
+                            s.Growth[3]++;
+                            s.LongTermResourceValue += applied;
+                        }
+                        else if (appliedPowerId == HotPowerId.ForbiddenGrimoirePower)
+                        {
+                            s.Growth[8]++;
+                            s.LongTermResourceValue += 20;
                         }
                     }
                     break;
@@ -343,8 +358,7 @@ internal static partial class HotCombatEngine
 
                 case HotCardOpKind.DiscardHand:
                 {
-                    while (s.HandCount > 0 && !IsOverOrEnding(in s) && !scratch.NeedsChoice)
-                        DiscardCard(ref s, ref cold, rules, scratch, 0);
+                    DiscardHandSnapshot(ref s, ref cold, rules, scratch);
                     break;
                 }
 
@@ -362,6 +376,25 @@ internal static partial class HotCombatEngine
             if (scratch.NeedsChoice)
                 return;
         }
+    }
+
+    private static void DiscardHandSnapshot(
+        ref CombatHotState s,
+        ref HotColdSidecar? cold,
+        HotRules rules,
+        HotExecScratch scratch)
+    {
+        if (s.HandCount <= 0 || IsOverOrEnding(in s) || scratch.NeedsChoice)
+            return;
+
+        // STS2 0.113.1 StormOfSteel.cs:22-24 / CardCmd.Discard(IEnumerable):
+        // snapshot initial hand UIDs and discard as a batch so Sly cards (e.g. Reflex)
+        // auto-play only after all snapshotted cards are discarded.
+        Span<ushort> handUids = stackalloc ushort[HotLimits.MaxStackAllocElements];
+        int count = Math.Min(s.HandCount, handUids.Length);
+        for (int i = 0; i < count; i++)
+            handUids[i] = s.Cards[i].CardUid;
+        DiscardCardsAndDraw(ref s, ref cold, rules, scratch, handUids[..count], drawCount: 0);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -391,38 +424,57 @@ internal static partial class HotCombatEngine
         bool powered)
     {
         t_lastAttackUnblockedDamage = 0;
+        t_lastAttackTotalDamage = 0;
         t_lastAttackTotalPlusOverkill = 0;
-        if (IsOverOrEnding(in s) || (s.Player.Flags & HotCreatureFlags.Alive) == 0 || !IsValidEnemyTarget(in s, targetEnemySlot))
+        if (IsOverOrEnding(in s) || (s.Player.Flags & HotCreatureFlags.Alive) == 0 || (uint)targetEnemySlot >= (uint)s.EnemyCount)
             return;
         if (hits < 0)
             hits = 0;
 
-        ushort cardDefId = cardIdx >= 0 && cardIdx < s.TotalCardCount ? s.Cards[cardIdx].CardDefId : (ushort)0;
+        ushort cardUid = (uint)cardIdx < (uint)s.TotalCardCount ? s.Cards[cardIdx].CardUid : (ushort)0;
+        ushort cardDefId = (uint)cardIdx < (uint)s.TotalCardCount ? s.Cards[cardIdx].CardDefId : (ushort)0;
         hits = ApplyModifyAttackHitCount(rules, cardDefId, hits);
         byte targetCreatureSlot = (byte)(3 + targetEnemySlot);
 
-        BeginAttackHooks(ref s, ref cold, rules, scratch, dealerSlot: 0, cardIdx, cardDefId, powered);
-        scratch.AttackActive = true;
         int totalUnblocked = 0;
+        int totalDamage = 0;
         int totalPlusOverkill = 0;
-        for (int h = 0; h < hits; h++)
+        HotAttackCommandScope scope = EnterAttackCommand(scratch, dealerSlot: 0);
+        try
         {
-            if ((s.Player.Flags & HotCreatureFlags.Alive) == 0
-                || (s.Enemies[targetEnemySlot].Vital.Flags & HotCreatureFlags.Alive) == 0
-                || scratch.NeedsChoice)
+            BeginAttackHooks(ref s, ref cold, rules, scratch, dealerSlot: 0, cardIdx, cardDefId, powered);
+            scratch.AttackActive = true;
+            for (int h = 0; h < hits; h++)
             {
-                break;
+                if ((s.Player.Flags & HotCreatureFlags.Alive) == 0
+                    || !IsValidEnemyTarget(in s, targetEnemySlot)
+                    || scratch.NeedsChoice)
+                {
+                    break;
+                }
+                cardIdx = RefreshCardIdxByUid(in s, cardIdx, cardUid);
+                totalUnblocked += DealDamageInternal(ref s, ref cold, rules, scratch, dealerSlot: 0, targetSlot: targetCreatureSlot, baseDamage: baseDamage, isPoweredAttack: powered, isUnblockable: false, cardIdx: cardIdx, cardDefId: cardDefId);
+                totalDamage += t_lastHitTotalDamage;
+                totalPlusOverkill += t_lastHitTotalPlusOverkill;
+                if (IsOverOrEnding(in s))
+                    break;
             }
-            totalUnblocked += DealDamageInternal(ref s, ref cold, rules, scratch, dealerSlot: 0, targetSlot: targetCreatureSlot, baseDamage: baseDamage, isPoweredAttack: powered, isUnblockable: false, cardIdx: cardIdx, cardDefId: cardDefId);
-            totalPlusOverkill += t_lastHitTotalPlusOverkill;
-            if (IsOverOrEnding(in s))
-                break;
+            scratch.AttackActive = false;
+            t_lastAttackUnblockedDamage = totalUnblocked;
+            t_lastAttackTotalDamage = totalDamage;
+            t_lastAttackTotalPlusOverkill = totalPlusOverkill;
+            if (!scratch.NeedsChoice)
+            {
+                cardIdx = RefreshCardIdxByUid(in s, cardIdx, cardUid);
+                EndAttackHooks(ref s, ref cold, rules, scratch, dealerSlot: 0, cardIdx, cardDefId, powered);
+            }
         }
-        scratch.AttackActive = false;
+        finally
+        {
+            ExitAttackCommand(ref s, rules, scratch, in scope);
+        }
         t_lastAttackUnblockedDamage = totalUnblocked;
-        t_lastAttackTotalPlusOverkill = totalPlusOverkill;
-        EndAttackHooks(ref s, ref cold, rules, scratch, dealerSlot: 0, cardIdx, cardDefId, powered);
-        t_lastAttackUnblockedDamage = totalUnblocked;
+        t_lastAttackTotalDamage = totalDamage;
         t_lastAttackTotalPlusOverkill = totalPlusOverkill;
     }
 
@@ -436,49 +488,10 @@ internal static partial class HotCombatEngine
         int hits,
         bool powered)
     {
-        if (IsOverOrEnding(in s) || (s.Player.Flags & HotCreatureFlags.Alive) == 0)
+        if ((s.Player.Flags & HotCreatureFlags.Alive) == 0)
             return;
-        if (hits < 0)
-            hits = 0;
-
-        ushort cardDefId = cardIdx >= 0 && cardIdx < s.TotalCardCount ? s.Cards[cardIdx].CardDefId : (ushort)0;
-        hits = ApplyModifyAttackHitCount(rules, cardDefId, hits);
-        Span<byte> targets = stackalloc byte[HotLimits.MaxEnemies];
-
-        BeginAttackHooks(ref s, ref cold, rules, scratch, dealerSlot: 0, cardIdx, cardDefId, powered);
-        scratch.AttackActive = true;
-        for (int h = 0; h < hits; h++)
-        {
-            if ((s.Player.Flags & HotCreatureFlags.Alive) == 0 || IsOverOrEnding(in s) || scratch.NeedsChoice)
-                break;
-
-            int targetCount = SnapshotLivingEnemies(in s, targets);
-            if (targetCount == 0)
-                break;
-
-            for (int t = 0; t < targetCount; t++)
-            {
-                if ((s.Player.Flags & HotCreatureFlags.Alive) == 0 || scratch.NeedsChoice)
-                    break;
-                byte enemySlot = targets[t];
-                if ((s.Enemies[enemySlot].Vital.Flags & HotCreatureFlags.Alive) == 0)
-                    continue;
-                DealDamageInternal(ref s, ref cold, rules, scratch, dealerSlot: 0, targetSlot: (byte)(3 + enemySlot), baseDamage: baseDamage, isPoweredAttack: powered, isUnblockable: false, cardIdx: cardIdx, cardDefId: cardDefId, deferKill: true);
-            }
-            for (int t = 0; t < targetCount; t++)
-            {
-                if (scratch.NeedsChoice)
-                    break;
-                byte enemySlot = targets[t];
-                if ((s.Enemies[enemySlot].Vital.Flags & HotCreatureFlags.Alive) != 0
-                    && s.Enemies[enemySlot].Vital.CurrentHp <= 0)
-                {
-                    KillCreature(ref s, ref cold, rules, scratch, (byte)(3 + enemySlot), force: false);
-                }
-            }
-        }
-        scratch.AttackActive = false;
-        EndAttackHooks(ref s, ref cold, rules, scratch, dealerSlot: 0, cardIdx, cardDefId, powered);
+        ExecuteDealerAllEnemiesAttack(ref s, ref cold, rules, scratch, dealerSlot: 0,
+            cardIdx, cardDefId: 0, baseDamage, hits, powered);
     }
 
     internal static void ExecuteRandomEnemiesAttack(
@@ -496,24 +509,38 @@ internal static partial class HotCombatEngine
         if (hits < 0)
             hits = 0;
 
-        ushort cardDefId = cardIdx >= 0 && cardIdx < s.TotalCardCount ? s.Cards[cardIdx].CardDefId : (ushort)0;
+        ushort cardUid = (uint)cardIdx < (uint)s.TotalCardCount ? s.Cards[cardIdx].CardUid : (ushort)0;
+        ushort cardDefId = (uint)cardIdx < (uint)s.TotalCardCount ? s.Cards[cardIdx].CardDefId : (ushort)0;
         hits = ApplyModifyAttackHitCount(rules, cardDefId, hits);
 
-        BeginAttackHooks(ref s, ref cold, rules, scratch, dealerSlot: 0, cardIdx, cardDefId, powered);
-        scratch.AttackActive = true;
-        for (int h = 0; h < hits; h++)
+        HotAttackCommandScope scope = EnterAttackCommand(scratch, dealerSlot: 0);
+        try
         {
-            if ((s.Player.Flags & HotCreatureFlags.Alive) == 0 || IsOverOrEnding(in s) || scratch.NeedsChoice)
-                break;
+            BeginAttackHooks(ref s, ref cold, rules, scratch, dealerSlot: 0, cardIdx, cardDefId, powered);
+            scratch.AttackActive = true;
+            for (int h = 0; h < hits; h++)
+            {
+                if ((s.Player.Flags & HotCreatureFlags.Alive) == 0 || IsOverOrEnding(in s) || scratch.NeedsChoice)
+                    break;
 
-            int enemySlot = PickRandomLivingEnemySlot(ref s);
-            if (enemySlot < 0)
-                break;
+                int enemySlot = PickRandomLivingEnemySlot(ref s);
+                if (enemySlot < 0)
+                    break;
 
-            DealDamageInternal(ref s, ref cold, rules, scratch, dealerSlot: 0, targetSlot: (byte)(3 + enemySlot), baseDamage: baseDamage, isPoweredAttack: powered, isUnblockable: false, cardIdx: cardIdx, cardDefId: cardDefId);
+                cardIdx = RefreshCardIdxByUid(in s, cardIdx, cardUid);
+                DealDamageInternal(ref s, ref cold, rules, scratch, dealerSlot: 0, targetSlot: (byte)(3 + enemySlot), baseDamage: baseDamage, isPoweredAttack: powered, isUnblockable: false, cardIdx: cardIdx, cardDefId: cardDefId);
+            }
+            scratch.AttackActive = false;
+            if (!scratch.NeedsChoice)
+            {
+                cardIdx = RefreshCardIdxByUid(in s, cardIdx, cardUid);
+                EndAttackHooks(ref s, ref cold, rules, scratch, dealerSlot: 0, cardIdx, cardDefId, powered);
+            }
         }
-        scratch.AttackActive = false;
-        EndAttackHooks(ref s, ref cold, rules, scratch, dealerSlot: 0, cardIdx, cardDefId, powered);
+        finally
+        {
+            ExitAttackCommand(ref s, rules, scratch, in scope);
+        }
     }
 
     internal static void ExecuteOstyAttack(
@@ -530,38 +557,54 @@ internal static partial class HotCombatEngine
         if (IsOverOrEnding(in s)
             || (s.CombatFlags & HotCombatFlags.HasOsty) == 0
             || (s.Osty.Flags & HotCreatureFlags.Alive) == 0
-            || !IsValidEnemyTarget(in s, targetEnemySlot))
+            || (uint)targetEnemySlot >= (uint)s.EnemyCount)
         {
             return;
         }
         if (hits < 0)
             hits = 0;
 
-        ushort cardDefId = cardIdx >= 0 && cardIdx < s.TotalCardCount ? s.Cards[cardIdx].CardDefId : (ushort)0;
+        ushort cardUid = (uint)cardIdx < (uint)s.TotalCardCount ? s.Cards[cardIdx].CardUid : (ushort)0;
+        ushort cardDefId = (uint)cardIdx < (uint)s.TotalCardCount ? s.Cards[cardIdx].CardDefId : (ushort)0;
         hits = ApplyModifyAttackHitCount(rules, cardDefId, hits);
         byte targetCreatureSlot = (byte)(3 + targetEnemySlot);
 
-        BeginAttackHooks(ref s, ref cold, rules, scratch, dealerSlot: 1, cardIdx, cardDefId, powered);
-        scratch.AttackActive = true;
-        for (int h = 0; h < hits; h++)
+        HotAttackCommandScope scope = EnterAttackCommand(scratch, dealerSlot: 1);
+        try
         {
-            if ((s.Osty.Flags & HotCreatureFlags.Alive) == 0
-                || (s.Enemies[targetEnemySlot].Vital.Flags & HotCreatureFlags.Alive) == 0
-                || scratch.NeedsChoice)
+            BeginAttackHooks(ref s, ref cold, rules, scratch, dealerSlot: 1, cardIdx, cardDefId, powered);
+            scratch.AttackActive = true;
+            for (int h = 0; h < hits; h++)
             {
-                break;
+                if ((s.Osty.Flags & HotCreatureFlags.Alive) == 0
+                    || !IsValidEnemyTarget(in s, targetEnemySlot)
+                    || scratch.NeedsChoice)
+                {
+                    break;
+                }
+                cardIdx = RefreshCardIdxByUid(in s, cardIdx, cardUid);
+                DealDamageInternal(ref s, ref cold, rules, scratch, dealerSlot: 1, targetSlot: targetCreatureSlot, baseDamage: baseDamage, isPoweredAttack: powered, isUnblockable: false, cardIdx: cardIdx, cardDefId: cardDefId);
+                if (IsOverOrEnding(in s))
+                    break;
             }
-            DealDamageInternal(ref s, ref cold, rules, scratch, dealerSlot: 1, targetSlot: targetCreatureSlot, baseDamage: baseDamage, isPoweredAttack: powered, isUnblockable: false, cardIdx: cardIdx, cardDefId: cardDefId);
-            if (IsOverOrEnding(in s))
-                break;
+            s.Counters[(int)HotCounterSlot.OstyAttacksThisTurn]++;
+            scratch.AttackActive = false;
+            if (!scratch.NeedsChoice)
+            {
+                cardIdx = RefreshCardIdxByUid(in s, cardIdx, cardUid);
+                EndAttackHooks(ref s, ref cold, rules, scratch, dealerSlot: 1, cardIdx, cardDefId, powered);
+            }
         }
-        s.Counters[(int)HotCounterSlot.OstyAttacksThisTurn]++;
-        scratch.AttackActive = false;
-        EndAttackHooks(ref s, ref cold, rules, scratch, dealerSlot: 1, cardIdx, cardDefId, powered);
+        finally
+        {
+            ExitAttackCommand(ref s, rules, scratch, in scope);
+        }
+        if (!scratch.NeedsChoice)
+            HotRegentNecro.NotifyOstyAttacked(ref s, ref cold, rules);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void BeginAttackHooks(
+    internal static void BeginAttackHooks(
         ref CombatHotState s,
         ref HotColdSidecar? cold,
         HotRules rules,
@@ -569,7 +612,8 @@ internal static partial class HotCombatEngine
         byte dealerSlot,
         int cardIdx,
         ushort cardDefId,
-        bool powered)
+        bool powered,
+        byte singleTargetSlot = 0xFF)
     {
         scratch.AttackUnblockedEnemyMask = 0;
         if ((s.ActiveHookMask & (ulong)HotHookMask.BeforeAttack) == 0)
@@ -577,7 +621,9 @@ internal static partial class HotCombatEngine
         HotHookArgs args = new()
         {
             ActorSlot = dealerSlot,
+            TargetSlot = singleTargetSlot,
             CardIdx = cardIdx,
+            CardUid = (uint)cardIdx < (uint)s.TotalCardCount ? s.Cards[cardIdx].CardUid : (ushort)0,
             CardDefId = cardDefId,
             IsPoweredAttack = powered,
         };
@@ -585,7 +631,7 @@ internal static partial class HotCombatEngine
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void EndAttackHooks(
+    internal static void EndAttackHooks(
         ref CombatHotState s,
         ref HotColdSidecar? cold,
         HotRules rules,
@@ -601,6 +647,7 @@ internal static partial class HotCombatEngine
         {
             ActorSlot = dealerSlot,
             CardIdx = cardIdx,
+            CardUid = (uint)cardIdx < (uint)s.TotalCardCount ? s.Cards[cardIdx].CardUid : (ushort)0,
             CardDefId = cardDefId,
             IsPoweredAttack = powered,
         };

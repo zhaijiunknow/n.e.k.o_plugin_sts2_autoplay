@@ -39,7 +39,9 @@ internal readonly record struct HotMaterializeMetrics(
     TimeSpan TotalSearchElapsed,
     int PotionHpSaved,
     int PotionHpRequired,
-    int PotionBranchesRejected);
+    int PotionBranchesRejected,
+    bool WasLosslesslyExhausted = false,
+    SearchStopReason StopReason = SearchStopReason.None);
 
 /// <summary>
 /// Replays ONLY the single winning <see cref="HotAction"/> trace from the root <see cref="CombatHotState"/>
@@ -50,6 +52,8 @@ internal readonly record struct HotMaterializeMetrics(
 /// </summary>
 internal static class HotPlanMaterializer
 {
+    internal const string RequiresSurfaceContextId = "RequiresSurface";
+
     public static SolverResult Materialize(
         CombatRootSnapshot root,
         SolverDisplayNames displayNames,
@@ -63,14 +67,51 @@ internal static class HotPlanMaterializer
         in HotRouteKey winningKey,
         in HotMaterializeMetrics metrics)
     {
-        HotRules rules = rootBundle.Rules;
         int[] nodePath = nodeArena.ExtractActionNodePath(winningNodeId);
+        HotAction[] actions = new HotAction[nodePath.Length];
+        HotChoiceSelection[][] stepChoices = new HotChoiceSelection[nodePath.Length][];
+        for (int i = 0; i < nodePath.Length; i++)
+        {
+            ref readonly HotSearchNode stepNode = ref nodeArena.GetRef(nodePath[i]);
+            actions[i] = stepNode.Action;
+            ReadOnlySpan<HotChoiceSelection> choices = nodeArena.GetNodeChoices(in stepNode);
+            stepChoices[i] = choices.IsEmpty ? Array.Empty<HotChoiceSelection>() : choices.ToArray();
+        }
+
+        return MaterializeFromSteps(
+            root,
+            displayNames,
+            battleDamage,
+            policy,
+            rootBundle,
+            in hotPolicy,
+            rootPotionCosts,
+            actions,
+            stepChoices,
+            in winningKey,
+            in metrics);
+    }
+
+    public static SolverResult MaterializeFromSteps(
+        CombatRootSnapshot root,
+        SolverDisplayNames displayNames,
+        BattleDamageSnapshot battleDamage,
+        SearchPolicySnapshot policy,
+        HotRootBundle rootBundle,
+        in HotSearchPolicy hotPolicy,
+        short[] rootPotionCosts,
+        ReadOnlySpan<HotAction> actions,
+        IReadOnlyList<HotChoiceSelection[]> stepChoices,
+        in HotRouteKey winningKey,
+        in HotMaterializeMetrics metrics)
+    {
+        HotRules rules = rootBundle.Rules;
 
         CombatHotState state = rootBundle.RootState;
         HotColdSidecar? cold = rootBundle.RootCold;
         HotExecScratch scratch = new();
 
-        List<PlanAction> planActions = new(nodePath.Length);
+        List<PlanAction> planActions = new(actions.Length);
         List<PredictedPotionUse> potionUses = [];
         List<CachedContinuation> continuations = [];
 
@@ -106,11 +147,12 @@ internal static class HotPlanMaterializer
         ContinuationStamp? turnSetupPlayState = null;
         bool hadTurnSetup = false;
 
-        for (int stepIdx = 0; stepIdx < nodePath.Length; stepIdx++)
+        for (int stepIdx = 0; stepIdx < actions.Length; stepIdx++)
         {
-            ref readonly HotSearchNode stepNode = ref nodeArena.GetRef(nodePath[stepIdx]);
-            HotAction hotAction = stepNode.Action;
-            ReadOnlySpan<HotChoiceSelection> choices = nodeArena.GetNodeChoices(in stepNode);
+            HotAction hotAction = actions[stepIdx];
+            ReadOnlySpan<HotChoiceSelection> choices = stepIdx < stepChoices.Count
+                ? stepChoices[stepIdx].AsSpan()
+                : ReadOnlySpan<HotChoiceSelection>.Empty;
 
             // Match exact canonicalization + deterministic CardUid assignment performed by HotParallelExpander
             HotStatePacker.CanonicalizeForPack(ref state, ref cold);
@@ -123,9 +165,8 @@ internal static class HotPlanMaterializer
                 turnPeakBlock = blockBeforeAction;
 
             ulong aliveMaskBefore = CaptureAliveEnemySlotMask(in state);
-            int enemyCountBefore = SnapshotAliveEnemyHp(in state, enemyHpBeforeStep);
+            int enemyCountBefore = SnapshotAliveEnemyHp(in state, enemyHpBeforeStep, hotPolicy.WaterfallGiantDefId);
             int[] potionSlotsBefore = SnapshotPotionSlots(in state);
-            ushort generatedPotionMaskBefore = state.CombatGeneratedPotionMask;
 
             // Depth-0 TurnSetup edge: materialize TurnSetupChoices + post-setup Play-phase ContinuationStamp,
             // and do NOT emit a regular Turn-1 PlanAction.
@@ -149,7 +190,7 @@ internal static class HotPlanMaterializer
                 if (!setupRes.Executed)
                     throw new InvalidOperationException($"HotPlanMaterializer TurnSetup replay failed at step {stepIdx} ({hotAction}).");
 
-                turnEnemyHpLostAccum += AccumulateRealEnemyHpLoss(enemyHpBeforeStep, enemyCountBefore, in state);
+                turnEnemyHpLostAccum += AccumulateRealEnemyHpLoss(enemyHpBeforeStep, enemyCountBefore, in state, hotPolicy.WaterfallGiantDefId);
 
                 if (state.ShuffleEventCount != lastShuffleEvents)
                 {
@@ -162,16 +203,12 @@ internal static class HotPlanMaterializer
 
                 RecordAutomaticPotionUses(
                     potionSlotsBefore,
-                    generatedPotionMaskBefore,
                     in state,
                     explicitSlot: -1,
                     rules,
-                    rootPotionCosts,
-                    in hotPolicy,
                     actionTurn,
                     potionUses,
-                    potionCountByTurn,
-                    potionCostByTurn);
+                    potionCountByTurn);
 
                 bool setupVictory = state.TerminalOutcome == HotCombatOutcome.Victory
                     && (state.Player.Flags & HotCreatureFlags.Alive) != 0
@@ -190,7 +227,7 @@ internal static class HotPlanMaterializer
                 // (exact boundary checked by PlayerTurnSetupPatches.cs:829 and SolverController.ActivateTurnSetupResult).
                 turnSetupPlayState = new ContinuationStamp(HotContinuationStamp.CaptureFromHot(in state, cold, rules));
 
-                if (setupVictory || setupDefeat || setupEventDefeat || stepIdx == nodePath.Length - 1)
+                if (setupVictory || setupDefeat || setupEventDefeat || stepIdx == actions.Length - 1)
                 {
                     int curHpLost = state.Counters[(int)HotCounterSlot.PlayerCumulativeHpLost];
                     int curHpRecovered = state.Counters[(int)HotCounterSlot.PlayerRecoveredHp];
@@ -207,26 +244,24 @@ internal static class HotPlanMaterializer
                 continue;
             }
 
-            // Annotate action metadata & choices BEFORE executing the action on the replay state
+            // Annotate action metadata & choices before executing the action on the replay state.
             PlanAction planAction = BuildPlanAction(
                 in state,
                 cold,
                 rules,
                 displayNames,
                 rootEnemiesByCombatId,
-                rootPotionCosts,
-                in hotPolicy,
                 hotAction,
                 choices,
-                actionTurn,
-                out short explicitPotionCost);
+                actionTurn);
 
-            // Execute step on replay state
+            // Replay prices use the same before/after inventory as search.
+            CombatHotState beforePotion = hotAction.Kind == HotActionKind.UsePotion ? state : default;
             HotStepResult res = HotCombatEngine.Step(ref state, ref cold, rules, scratch, hotAction, choices);
             if (!res.Executed)
                 throw new InvalidOperationException($"HotPlanMaterializer replay failed at step {stepIdx} ({hotAction}).");
 
-            turnEnemyHpLostAccum += AccumulateRealEnemyHpLoss(enemyHpBeforeStep, enemyCountBefore, in state);
+            turnEnemyHpLostAccum += AccumulateRealEnemyHpLoss(enemyHpBeforeStep, enemyCountBefore, in state, hotPolicy.WaterfallGiantDefId);
 
             if (state.ShuffleEventCount != lastShuffleEvents)
             {
@@ -240,6 +275,8 @@ internal static class HotPlanMaterializer
             // Record explicit or automatic potion uses
             if (hotAction.Kind == HotActionKind.UsePotion)
             {
+                int explicitPotionCost = HotPotionPolicy.ComputePotionSpendHp(
+                    in beforePotion, in state, hotAction.SlotOrHandIdx, rules, rootPotionCosts, in hotPolicy);
                 potionUses.Add(new PredictedPotionUse(
                     hotAction.SlotOrHandIdx,
                     planAction.PotionId,
@@ -251,21 +288,17 @@ internal static class HotPlanMaterializer
 
             RecordAutomaticPotionUses(
                 potionSlotsBefore,
-                generatedPotionMaskBefore,
                 in state,
                 hotAction.Kind == HotActionKind.UsePotion ? hotAction.SlotOrHandIdx : -1,
                 rules,
-                rootPotionCosts,
-                in hotPolicy,
                 actionTurn,
                 potionUses,
-                potionCountByTurn,
-                potionCostByTurn);
+                potionCountByTurn);
 
             // Record enemy kills caused by this action (keyed by planActions index, NOT raw stepIdx!; exclude escaped enemies!)
             ulong aliveMaskAfter = CaptureAliveEnemySlotMask(in state);
             ulong newlyKilled = aliveMaskBefore & ~aliveMaskAfter;
-            if (planAction.IsExecutable && newlyKilled != 0)
+            if ((planAction.IsExecutable || planAction.Kind == PlanActionKind.EndTurn) && newlyKilled != 0)
             {
                 List<string> killedNames = [];
                 for (int eSlot = 0; eSlot < state.EnemyCount; eSlot++)
@@ -299,7 +332,7 @@ internal static class HotPlanMaterializer
             if (isDefeat && deathTurn == null)
                 deathTurn = actionTurn;
 
-            bool isFinalStep = stepIdx == nodePath.Length - 1;
+            bool isFinalStep = stepIdx == actions.Length - 1;
             if (endedByTurn || isVictory || isDefeat || isEventDefeat || isFinalStep)
             {
                 int curHpLost = state.Counters[(int)HotCounterSlot.PlayerCumulativeHpLost];
@@ -338,7 +371,7 @@ internal static class HotPlanMaterializer
         }
 
         // Ensure StartTurnNumber always has baseline outcome entries if the route was empty (0 actions).
-        if (nodePath.Length == 0)
+        if (actions.Length == 0)
         {
             hpLostByTurn[root.StartTurnNumber] = 0;
             hpRecoveredByTurn[root.StartTurnNumber] = 0;
@@ -359,18 +392,27 @@ internal static class HotPlanMaterializer
             ? hotPolicy.PostCombatRelicHeal.HealFor(finalSummary.PlayerHp, finalSummary.PlayerMaxHp)
             : 0;
 
-        GrowthValues realizedGrowth = new(
-            HandOfGreed: state.Growth[0],
-            TheHunt: state.Growth[1],
-            Feed: state.Growth[2],
-            Royalties: state.Growth[3],
-            Alchemize: state.Growth[4],
-            GeneticAlgorithm: state.Growth[5],
-            TheScythe: state.Growth[6],
-            Goopy: state.Growth[7],
-            ForbiddenGrimoire: state.Growth[8],
-            MadScience: state.Growth[9],
-            ShowOff: state.Growth[10]);
+        GrowthValues realizedGrowth = policy.IgnoreLongTermRewards
+            ? default
+            : new(
+                HandOfGreed: state.Growth[0],
+                TheHunt: state.Growth[1],
+                Feed: state.Growth[2],
+                Royalties: state.Growth[3],
+                Alchemize: state.Growth[4],
+                GeneticAlgorithm: state.Growth[5],
+                TheScythe: state.Growth[6],
+                Goopy: state.Growth[7],
+                ForbiddenGrimoire: state.Growth[8],
+                MadScience: state.Growth[9],
+                ShowOff: state.Growth[10]);
+
+        int realizedLongTermResourceValue = policy.IgnoreLongTermRewards
+            ? 0
+            : state.LongTermResourceValue;
+        RelicCounterEvaluation realizedRelicCounters = hotPolicy.HasRelicTargets
+            ? hotPolicy.EvaluateRelicCounters(in state, won: finalWon)
+            : default;
 
         SolverSnapshot snapshot = new(
             HasRisk: false,
@@ -384,7 +426,7 @@ internal static class HotPlanMaterializer
             CumulativePlayerHpLost: finalSummary.HpLost,
             RecoveredPlayerHp: finalSummary.HpRecovered,
             DeathSaveRelicHpRestored: state.DeathSaveRelicHpRestored,
-            LongTermResourceValue: state.LongTermResourceValue,
+            LongTermResourceValue: realizedLongTermResourceValue,
             AngerCopiesGenerated: state.AngerCopiesGenerated,
             ProjectedPlayerHp: finalSummary.PlayerHp,
             PlayerBlock: finalSummary.PlayerBlock,
@@ -403,7 +445,9 @@ internal static class HotPlanMaterializer
             DeathSaveUseCount = finalSummary.DeathSaveUseCount,
             ProjectedDeathSaveUseCount = finalSummary.DeathSaveUseCount,
             GrowthHpCredit = finalSummary.GrowthHpCredit,
+            PotionInventoryCreditHp = finalSummary.PotionInventoryCreditHp,
             GrowthRewards = realizedGrowth,
+            RelicCounters = realizedRelicCounters,
             ForfeitsEncounterGold = finalSummary.ForfeitsGold,
             UnrecoveredGold = state.OutstandingStolenGold > 0 ? state.OutstandingStolenGold : null,
             UnrecoveredCards = state.OutstandingStolenCards > 0 ? state.OutstandingStolenCards : null,
@@ -429,6 +473,10 @@ internal static class HotPlanMaterializer
                 CombatEndedTurn = combatEndedTurn,
             },
             ComparisonRootState = root.ContinuationStamp.StateText,
+            ExactTerminalRouteKey = finalSummary.Outcome != HotCombatOutcome.Ongoing && winningKey.HasCentiPrecision
+                ? winningKey
+                : null,
+            StopReason = metrics.StopReason,
             TotalSearchElapsed = metrics.TotalSearchElapsed,
             TotalWorkerAllocatedBytes = metrics.TotalWorkerAllocatedBytes,
             TotalGen0Collections = metrics.Gen0Collections,
@@ -511,6 +559,7 @@ internal static class HotPlanMaterializer
             CombatEndedTurn = combatEndedTurn,
             DeathTurn = deathTurn,
             OnlyDeathRoutesFound = metrics.OnlyDeathRoutesFound,
+            WasLosslesslyExhausted = metrics.WasLosslesslyExhausted,
             IsActEndingBoss = hotPolicy.IsActEndingBoss,
             BossHpRelief = hotPolicy.EncounterBossHpRelief,
             Elapsed = metrics.Elapsed,
@@ -527,15 +576,10 @@ internal static class HotPlanMaterializer
         HotRules rules,
         SolverDisplayNames displayNames,
         Dictionary<uint, Creature> rootEnemiesByCombatId,
-        short[] rootPotionCosts,
-        in HotSearchPolicy hotPolicy,
         HotAction action,
         ReadOnlySpan<HotChoiceSelection> choices,
-        int turn,
-        out short explicitPotionCost)
+        int turn)
     {
-        explicitPotionCost = 0;
-
         int targetIndex = -1;
         uint? targetCombatId = null;
         string targetName = string.Empty;
@@ -606,13 +650,6 @@ internal static class HotPlanMaterializer
                 ushort pDefId = slot >= 0 && slot < stateBefore.PotionSlotCount ? stateBefore.Potions[slot] : (ushort)0;
                 string potionId = pDefId > 0 && pDefId < rules.Potions.Length ? rules.Potions[pDefId].Entry : string.Empty;
                 string potionTitle = string.IsNullOrEmpty(potionId) ? string.Empty : displayNames.Potion(potionId);
-                explicitPotionCost = ResolvePotionSlotCost(
-                    slot,
-                    pDefId,
-                    stateBefore.CombatGeneratedPotionMask,
-                    rootPotionCosts,
-                    rules,
-                    in hotPolicy);
 
                 return new PlanAction(
                     Kind: PlanActionKind.UsePotion,
@@ -735,10 +772,14 @@ internal static class HotPlanMaterializer
         {
             CombatHotState probeState = stateBefore;
             HotColdSidecar? probeCold = coldBefore;
-            _ = HotCombatEngine.Step(ref probeState, ref probeCold, rules, probeScratch, action, choices[..cIdx]);
+            HotStepResult probe = HotCombatEngine.Step(ref probeState, ref probeCold, rules, probeScratch, action, choices[..cIdx]);
+            if (!probe.Executed)
+                throw new InvalidOperationException($"Choice prefix could not replay {action.Kind} at selection {cIdx}.");
+            if (!probe.NeedsChoice)
+                break;
 
             HotChoiceSelection sel = choices[cIdx];
-            HotChoiceKind pendingKind = probeScratch.NeedsChoice ? probeScratch.PendingChoiceKind : sel.Kind;
+            HotChoiceKind pendingKind = probeScratch.PendingChoiceKind;
             ushort sourceCardDefId = probeScratch.PendingChoiceSourceCardDefId;
             PlanChoiceTiming timing = ResolveChoiceTiming(in stateBefore, in probeState, action, timingOverride);
 
@@ -795,7 +836,7 @@ internal static class HotPlanMaterializer
             }
 
             // Check if this pick continues an open multi-select prompt (e.g. GamblingChip, GamblersBrew,
-            // Ashwater, Purity, NeowsFury, Guards, WellLaidPlans, Prepared+, HiddenDaggers, Dredge,
+            // Ashwater, Purity, NeowsFury, Guards, Prepared+, HiddenDaggers, Dredge, SculptingStrike+,
             // Charge, Seance, PhotonCut, ToolsOfTheTrade, Tyranny, Entropy, ForegoneConclusion, Stratagem).
             if (openPrompt != null
                 && pendingKind != HotChoiceKind.GeneratedCard
@@ -889,11 +930,11 @@ internal static class HotPlanMaterializer
                 MapPileType(pendingKind),
                 [token],
                 meta.SourceId,
-                string.Empty,
+                totalCandidates > (meta.IsOptional ? 0 : meta.MaxSelect) ? RequiresSurfaceContextId : string.Empty,
                 timing));
 
             int effectiveMax = totalCandidates > 0 ? Math.Min(meta.MaxSelect, totalCandidates) : meta.MaxSelect;
-            if (pendingKind != HotChoiceKind.GeneratedCard && (effectiveMax > 1 || meta.IsOptional))
+            if (pendingKind != HotChoiceKind.GeneratedCard && (effectiveMax > 1 || (meta.IsOptional && meta.MaxSelect > 1)))
             {
                 OpenMultiSelectPrompt nextPrompt = new()
                 {
@@ -917,7 +958,8 @@ internal static class HotPlanMaterializer
                 nextPrompt.PickedOptionIndices.Add(optionIndex);
                 nextPrompt.PickedTokens.Add(token);
 
-                if (!meta.IsOptional && nextPrompt.PickedUids.Count >= nextPrompt.MaxSelect)
+                if (nextPrompt.PickedUids.Count >= meta.MaxSelect
+                    || (!meta.IsOptional && nextPrompt.PickedUids.Count >= nextPrompt.MaxSelect))
                 {
                     FinalizeOpenPrompt(nextPrompt, result);
                 }
@@ -1036,11 +1078,6 @@ internal static class HotPlanMaterializer
                     kiChantTopLimit = probeScratch.PendingChoiceMax > 0 ? probeScratch.PendingChoiceMax : 3;
                     break;
 
-                case HotCustomCardId.WellLaidPlans:
-                    maxSelect = Math.Max(1, HotCombatEngine.GetPowerAmountById(in probeState, rules, 0, HotPowerId.WellLaidPlansPower));
-                    isOptional = true;
-                    break;
-
                 case HotCustomCardId.Guards:
                     maxSelect = Math.Max(1, probeScratch.PendingChoiceMax > 0
                         ? (int)probeScratch.PendingChoiceMax
@@ -1121,6 +1158,25 @@ internal static class HotPlanMaterializer
                     bool hasCard = TryFindSourceCard(in stateBefore, in probeState, action, sourceCardDefId, out HotCard played);
                     int count = hasCard ? GetCardVarInt(in played, cardDef, "Cards", 1) : 1;
                     maxSelect = Math.Max(1, Math.Min(count, (int)probeState.DrawCount));
+                    break;
+                }
+
+                case HotCustomCardId.SculptingStrike:
+                {
+                    bool hasCard = TryFindSourceCard(in stateBefore, in probeState, action, sourceCardDefId, out HotCard played);
+                    byte upg = hasCard ? played.UpgradeLevel : (byte)0;
+                    int count = hasCard
+                        ? GetCardVarInt(in played, cardDef, "Cards", upg > 0 ? 2 : 1)
+                        : (upg > 0 ? 2 : 1);
+                    int eligibleCount = 0;
+                    int handStart = HotPiles.ZoneStart(in probeState, HotPileKind.Hand);
+                    int handEnd = handStart + HotPiles.ZoneCount(in probeState, HotPileKind.Hand);
+                    for (int i = handStart; i < handEnd; i++)
+                    {
+                        if (HotCombatEngine.MatchesChoiceFilter(in probeState, in probeState.Cards[i], rules, HotCustomCardId.SculptingStrike))
+                            eligibleCount++;
+                    }
+                    maxSelect = Math.Max(1, Math.Min(count, Math.Min(eligibleCount, HotLimits.MaxChoicesPerAction)));
                     break;
                 }
 
@@ -1524,7 +1580,8 @@ internal static class HotPlanMaterializer
         totalCandidateCount = 0;
 
         // Fix 3: GeneratedCard tokens compute real UpgradeLevel (Abundance, Quasar+, Splash+),
-        // real StateKey (including CostsX & ChoicesParadox Retain), real OptionOccurrence, and real Title.
+        // real StateKey (including CostsX, HasStarCostX, IsSlyThisTurn, ShowOff, Disintegration,
+        // and ChoicesParadox Retain), real OptionOccurrence, and real Title.
         if (sel.Kind == HotChoiceKind.GeneratedCard || pendingKind == HotChoiceKind.GeneratedCard)
         {
             ReadOnlySpan<ushort> generatedOptions = HotCombatEngine.GetPendingGeneratedChoiceOptions();
@@ -1553,6 +1610,16 @@ internal static class HotPlanMaterializer
             int upgradeLevel = upgradeGeneratedOptions && genDef.MaxUpgradeLevel > 0 ? 1 : 0;
             HotCard generatedCard = BuildSyntheticGeneratedChoiceCard(chosenDefId, genDef, (byte)upgradeLevel, isChoicesParadox);
             string genStateKey = HotContinuationStamp.FormatChoiceCardKey(in generatedCard, cold: null, rules);
+            if (genDef.CardId == HotCustomCardId.Disintegration
+                && pausedState.CurrentSide == HotCombatSide.Enemy
+                && TryResolveKnowledgeDemonDisintegrationDamage(in pausedState, rules, out int disintDmg)
+                && disintDmg != 6)
+            {
+                genStateKey = genStateKey.Replace(
+                    "|vars=DisintegrationPower=6|",
+                    $"|vars=DisintegrationPower={disintDmg}|",
+                    StringComparison.Ordinal);
+            }
 
             int resolvedOptIdx = sel.CardUidOrIndex;
             if ((uint)resolvedOptIdx >= (uint)generatedOptions.Length || generatedOptions[resolvedOptIdx] != chosenDefId)
@@ -1599,14 +1666,106 @@ internal static class HotPlanMaterializer
         HotPileKind pile = MapHotPileKind(pendingKind);
         int zoneStart = HotPiles.ZoneStart(in pausedState, pile);
         int zoneCount = HotPiles.ZoneCount(in pausedState, pile);
+        HotCustomCardId sourceCardId = sourceCardDefId > 0 && sourceCardDefId < rules.Cards.Length
+            ? rules.Cards[sourceCardDefId].CardId
+            : HotCustomCardId.None;
         int foundIdx = HotCombatEngine.FindCardIndexByUid(in pausedState, pile, sel.CardUidOrIndex);
 
         if (foundIdx < 0)
         {
-            string fallbackId = sel.CardDefId > 0 && sel.CardDefId < rules.Cards.Length
-                ? rules.Cards[sel.CardDefId].Entry
-                : string.Empty;
-            return new PlanCardToken(fallbackId, 0, fallbackId, 0, 0, displayNames.Card(fallbackId, 0));
+            bool hasValidDefId = sel.CardDefId > 0 && sel.CardDefId < rules.Cards.Length;
+
+            // (a) Probe target pile by CardDefId (filtered first, then full pile) to recover foundIdx
+            // and run the normal occurrence/candidate path.
+            if (hasValidDefId)
+            {
+                int probeLimit = sourceCardId == HotCustomCardId.KiChant && pile == HotPileKind.Draw && kiChantTopLimit > 0
+                    ? Math.Min(zoneCount, kiChantTopLimit)
+                    : zoneCount;
+                for (int offset = 0; offset < probeLimit; offset++)
+                {
+                    int idx = zoneStart + offset;
+                    ref readonly HotCard candidate = ref pausedState.Cards[idx];
+                    if (candidate.CardDefId != sel.CardDefId)
+                        continue;
+                    if (!allowedUids.IsEmpty && !ContainsUid(allowedUids, candidate.CardUid))
+                        continue;
+                    if (!MatchesLiveChoiceFilter(in pausedState, in candidate, pausedCold, rules, sourceCardId, isTouchOfInsanity))
+                        continue;
+                    foundIdx = idx;
+                    break;
+                }
+
+                if (foundIdx < 0)
+                {
+                    for (int offset = 0; offset < zoneCount; offset++)
+                    {
+                        int idx = zoneStart + offset;
+                        if (pausedState.Cards[idx].CardDefId == sel.CardDefId)
+                        {
+                            foundIdx = idx;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // (b) If still not found in the target pile, scan all zones of pausedState, then stateBefore,
+            // by CardUid to recover real UpgradeLevel & FormatChoiceCardKey.
+            if (foundIdx < 0 && sel.CardUidOrIndex != 0)
+            {
+                int pausedTotal = pausedState.TotalCardCount;
+                for (int i = 0; i < pausedTotal; i++)
+                {
+                    ref readonly HotCard crossCard = ref pausedState.Cards[i];
+                    if (crossCard.CardUid == sel.CardUidOrIndex
+                        && crossCard.CardDefId > 0 && crossCard.CardDefId < rules.Cards.Length)
+                    {
+                        string crossId = rules.Cards[crossCard.CardDefId].Entry;
+                        string crossKey = HotContinuationStamp.FormatChoiceCardKey(in crossCard, pausedCold, rules);
+                        return new PlanCardToken(
+                            crossId,
+                            crossCard.UpgradeLevel,
+                            crossKey,
+                            0,
+                            0,
+                            displayNames.Card(crossId, crossCard.UpgradeLevel));
+                    }
+                }
+
+                int beforeTotal = stateBefore.TotalCardCount;
+                for (int i = 0; i < beforeTotal; i++)
+                {
+                    ref readonly HotCard crossCard = ref stateBefore.Cards[i];
+                    if (crossCard.CardUid == sel.CardUidOrIndex
+                        && crossCard.CardDefId > 0 && crossCard.CardDefId < rules.Cards.Length)
+                    {
+                        string crossId = rules.Cards[crossCard.CardDefId].Entry;
+                        string crossKey = HotContinuationStamp.FormatChoiceCardKey(in crossCard, pausedCold, rules);
+                        return new PlanCardToken(
+                            crossId,
+                            crossCard.UpgradeLevel,
+                            crossKey,
+                            0,
+                            0,
+                            displayNames.Card(crossId, crossCard.UpgradeLevel));
+                    }
+                }
+            }
+
+            // (c) Last resort: synthesize a canonical HotCard token + FormatChoiceCardKey instead of bare fallbackId.
+            if (foundIdx < 0)
+            {
+                if (hasValidDefId)
+                {
+                    HotCardDef fallbackDef = rules.Cards[sel.CardDefId];
+                    string fallbackId = fallbackDef.Entry;
+                    HotCard syntheticFallback = BuildSyntheticGeneratedChoiceCard(sel.CardDefId, fallbackDef, (byte)0, false);
+                    string fallbackKey = HotContinuationStamp.FormatChoiceCardKey(in syntheticFallback, cold: null, rules);
+                    return new PlanCardToken(fallbackId, 0, fallbackKey, 0, 0, displayNames.Card(fallbackId, 0));
+                }
+                return new PlanCardToken(string.Empty, 0, string.Empty, 0, 0, displayNames.Card(string.Empty, 0));
+            }
         }
 
         ref readonly HotCard card = ref pausedState.Cards[foundIdx];
@@ -1623,10 +1782,6 @@ internal static class HotPlanMaterializer
                 sourceOccurrence++;
             }
         }
-
-        HotCustomCardId sourceCardId = sourceCardDefId > 0 && sourceCardDefId < rules.Cards.Length
-            ? rules.Cards[sourceCardDefId].CardId
-            : HotCustomCardId.None;
 
         int scanCount = zoneCount;
         if (sourceCardId == HotCustomCardId.KiChant && pile == HotPileKind.Draw && kiChantTopLimit > 0)
@@ -1743,7 +1898,7 @@ internal static class HotPlanMaterializer
             LocalKeywordsMask = (HotCardKeywordMask)def.BaseKeywords,
             KeywordsAddedOutsideMask = HotCardKeywordMask.None,
             KeywordsRemovedOutsideMask = HotCardKeywordMask.None,
-            Flags = HotCombatEngine.IsEnergyCostXCard(def.CardId) ? HotCardFlags.CostsX : HotCardFlags.None,
+            Flags = HotCombatEngine.GetInitialCardFlags(def),
         };
         if (upgradeLevel > 0)
             HotCombatEngine.ApplyUpgradeKeywords(ref generated, def.CardId);
@@ -1756,7 +1911,46 @@ internal static class HotPlanMaterializer
             }
             generated.KeywordsRemovedOutsideMask &= ~HotCardKeywordMask.Retain;
         }
+        // Match STS2 v0.113.1 CardModel.IsSlyThisTurn (CardModel.cs:700-709):
+        // true iff Keywords contains CardKeyword.Sly (or HasSingleTurnSly).
+        if ((generated.LocalKeywordsMask & HotCardKeywordMask.Sly) != 0)
+            generated.Flags |= HotCardFlags.IsSlyThisTurn;
+        else
+            generated.Flags &= ~HotCardFlags.IsSlyThisTurn;
+        // Match freshly constructed ShowOff._currentAim = 5, _increasedAim = 0 (ShowOff.cs:19-21).
+        if (def.PrivateKind == HotCardPrivateKind.ShowOff)
+        {
+            short baseAim = (short)GetCardVarInt(in generated, def, "BaseAim", 5);
+            generated.CardPrivate = baseAim & 0xFFFF;
+        }
         return generated;
+    }
+
+    private static bool TryResolveKnowledgeDemonDisintegrationDamage(
+        in CombatHotState s,
+        HotRules rules,
+        out int damage)
+    {
+        for (int r = 0; r < s.RosterCount; r++)
+        {
+            byte slot = s.ActiveEnemyRoster[r];
+            ref readonly HotEnemy enemy = ref s.Enemies[slot];
+            if ((enemy.Vital.Flags & HotCreatureFlags.Alive) == 0)
+                continue;
+            if (enemy.MonsterDefId > 0
+                && enemy.MonsterDefId < rules.Monsters.Length
+                && rules.Monsters[enemy.MonsterDefId].MonsterId == HotMonsterId.KnowledgeDemon)
+            {
+                int counter = enemy.AiRegs[0];
+                if ((uint)counter < 3u)
+                {
+                    damage = (rules.RulesSnapshot.IsDread ? 8 : 6) + counter;
+                    return true;
+                }
+            }
+        }
+        damage = 0;
+        return false;
     }
 
     private static bool MatchesLiveChoiceFilter(
@@ -1796,11 +1990,9 @@ internal static class HotPlanMaterializer
             HotCustomCardId.HandTrick => def.Type == CardType.Skill && (card.Flags & HotCardFlags.IsSlyThisTurn) == 0,
             HotCustomCardId.HeirloomHammer => def.Domain == HotCardDomain.Colorless,
             HotCustomCardId.SculptingStrike => (card.LocalKeywordsMask & HotCardKeywordMask.Ethereal) == 0,
-            HotCustomCardId.Snap => (card.LocalKeywordsMask & HotCardKeywordMask.Retain) == 0,
+            HotCustomCardId.Snap => !HotCombatEngine.HasEffectiveRetainKeyword(in s, in card, rules),
             HotCustomCardId.DecisionsDecisions => def.Type == CardType.Skill && (card.LocalKeywordsMask & HotCardKeywordMask.Unplayable) == 0,
-            HotCustomCardId.LockedIn or HotCustomCardId.ArrowStab => def.IsShootTag,
-            HotCustomCardId.WellLaidPlans => (card.Flags & HotCardFlags.SingleTurnRetain) == 0
-                && (card.LocalKeywordsMask & HotCardKeywordMask.Retain) == 0,
+            HotCustomCardId.LockedIn => def.IsShootTag,
             _ => true,
         };
     }
@@ -1953,7 +2145,7 @@ internal static class HotPlanMaterializer
         return id switch
         {
             HotCustomCardId.Headbutt or HotCustomCardId.ThinkingAhead or HotCustomCardId.Glimmer
-                or HotCustomCardId.Recall or HotCustomCardId.CosmicIndifference or HotCustomCardId.PhotonCut
+                or HotCustomCardId.WahKi or HotCustomCardId.CosmicIndifference or HotCustomCardId.PhotonCut
                 => PlanChoiceEffect.MoveToDrawTop,
             HotCustomCardId.Survivor or HotCustomCardId.Acrobatics or HotCustomCardId.Prepared
                 or HotCustomCardId.DaggerThrow or HotCustomCardId.HiddenDaggers or HotCustomCardId.TheHermit
@@ -1965,11 +2157,12 @@ internal static class HotPlanMaterializer
             HotCustomCardId.Nightmare => PlanChoiceEffect.Nightmare,
             HotCustomCardId.DualWield or HotCustomCardId.HeirloomHammer => PlanChoiceEffect.Duplicate,
             HotCustomCardId.Begone or HotCustomCardId.Charge or HotCustomCardId.Guards or HotCustomCardId.Seance
+                or HotCustomCardId.Florescence
                 => PlanChoiceEffect.Transform,
             HotCustomCardId.Transfigure => PlanChoiceEffect.Modify,
             HotCustomCardId.HandTrick => PlanChoiceEffect.ApplySly,
             HotCustomCardId.SculptingStrike => PlanChoiceEffect.ApplyEthereal,
-            HotCustomCardId.Snap or HotCustomCardId.WellLaidPlans => PlanChoiceEffect.ApplyRetain,
+            HotCustomCardId.Snap => PlanChoiceEffect.ApplyRetain,
             HotCustomCardId.DecisionsDecisions => PlanChoiceEffect.AutoPlayRepeated,
             _ => kind is HotChoiceKind.DrawPile or HotChoiceKind.DiscardPile or HotChoiceKind.ExhaustPile
                 ? PlanChoiceEffect.MoveToHand
@@ -2004,20 +2197,20 @@ internal static class HotPlanMaterializer
         return string.IsNullOrEmpty(entry) ? $"Enemy#{enemySlot}" : displayNames.Monster(entry);
     }
 
-    private static int SnapshotAliveEnemyHp(in CombatHotState s, Span<int> dst)
+    private static int SnapshotAliveEnemyHp(in CombatHotState s, Span<int> dst, ushort waterfallGiantDefId)
     {
         int enemyCount = Math.Min((int)s.EnemyCount, Math.Min(HotLimits.MaxEnemies, dst.Length));
         for (int e = 0; e < enemyCount; e++)
         {
             ref readonly HotEnemy enemy = ref s.Enemies[e];
             dst[e] = (enemy.Vital.Flags & HotCreatureFlags.Alive) != 0
-                ? Math.Max(0, enemy.Vital.CurrentHp)
+                ? HotRouteQuality.EnemyHpForProgress(in enemy, waterfallGiantDefId)
                 : 0;
         }
         return enemyCount;
     }
 
-    private static int AccumulateRealEnemyHpLoss(ReadOnlySpan<int> hpBeforeStep, int enemyCountBefore, in CombatHotState after)
+    private static int AccumulateRealEnemyHpLoss(ReadOnlySpan<int> hpBeforeStep, int enemyCountBefore, in CombatHotState after, ushort waterfallGiantDefId)
     {
         int realLoss = 0;
         for (int e = 0; e < enemyCountBefore; e++)
@@ -2026,7 +2219,7 @@ internal static class HotPlanMaterializer
             if (beforeHp <= 0)
                 continue;
             // Works uniformly for Alive, Killed (CurrentHp == 0), and Escaped (CreatureEscaped preserves un-dealt CurrentHp).
-            int afterHp = Math.Max(0, after.Enemies[e].Vital.CurrentHp);
+            int afterHp = HotRouteQuality.EnemyHpForProgress(in after.Enemies[e], waterfallGiantDefId);
             if (afterHp < beforeHp)
                 realLoss += beforeHp - afterHp;
         }
@@ -2054,37 +2247,14 @@ internal static class HotPlanMaterializer
         return snap;
     }
 
-    private static short ResolvePotionSlotCost(
-        int slot,
-        int potionDefId,
-        ushort generatedPotionMask,
-        short[] rootPotionCosts,
-        HotRules rules,
-        in HotSearchPolicy hotPolicy)
-    {
-        if (potionDefId <= 0 || potionDefId >= rules.Potions.Length)
-            return 0;
-        if ((uint)slot < HotLimits.MaxPotions && (generatedPotionMask & (1 << slot)) != 0)
-            return 0;
-        if ((uint)slot < (uint)rootPotionCosts.Length && rootPotionCosts[slot] >= 0)
-            return rootPotionCosts[slot];
-        return HotPotionPolicy.ComputePotionDefCost(
-            rules.Potions[potionDefId],
-            hotPolicy.HasRenewablePotionShapedRock);
-    }
-
     private static void RecordAutomaticPotionUses(
         int[] beforeSlots,
-        ushort beforeGeneratedMask,
         in CombatHotState after,
         int explicitSlot,
         HotRules rules,
-        short[] rootPotionCosts,
-        in HotSearchPolicy hotPolicy,
         int turn,
         List<PredictedPotionUse> potionUses,
-        Dictionary<int, int> potionCountByTurn,
-        Dictionary<int, int> potionCostByTurn)
+        Dictionary<int, int> potionCountByTurn)
     {
         for (int slot = 0; slot < beforeSlots.Length; slot++)
         {
@@ -2094,16 +2264,8 @@ internal static class HotPlanMaterializer
             if (beforeDef != 0 && after.Potions[slot] == 0)
             {
                 string pId = beforeDef < rules.Potions.Length ? rules.Potions[beforeDef].Entry : string.Empty;
-                short cost = ResolvePotionSlotCost(
-                    slot,
-                    beforeDef,
-                    beforeGeneratedMask,
-                    rootPotionCosts,
-                    rules,
-                    in hotPolicy);
-                potionUses.Add(new PredictedPotionUse(slot, pId, cost, Automatic: true));
+                potionUses.Add(new PredictedPotionUse(slot, pId, 0, Automatic: true));
                 potionCountByTurn[turn] = potionCountByTurn.GetValueOrDefault(turn) + 1;
-                potionCostByTurn[turn] = potionCostByTurn.GetValueOrDefault(turn) + cost;
             }
         }
     }

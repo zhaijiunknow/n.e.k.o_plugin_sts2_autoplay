@@ -84,6 +84,25 @@ LOCAL_PATCHES += [
 ]
 
 
+# 0.115 added damage timing and renamed melody APIs (held melodies can reset mid-turn).
+# Preserve the pinned training catalogs and route only these API calls through runtime bridges.
+for _rel, _hits in {
+    "Cand29.cs": 1, "Candidates.cs": 1, "Characters/Defect.cs": 1,
+    "Characters/Defect29.cs": 1, "Characters/Fool.cs": 1,
+    "Characters/Ironclad.cs": 1, "Damage.cs": 2,
+}.items():
+    LOCAL_PATCHES.append(("Engine/Obs/" + _rel,
+        "MegaCrit.Sts2.Core.Hooks.Hook.ModifyHpLost(",
+        "NekoComm.Game.GameApiCompat.ModifyHpLost(", _hits,
+        "runtime-compatible HP-loss hook signature, preserving non-preview damage semantics"))
+for _old, _new in [("PlayedWahThisTurn", "HasWahMelody"),
+                   ("PlayedChoThisTurn", "HasChoMelody"), ("PlayedKiThisTurn", "HasKiMelody")]:
+    LOCAL_PATCHES.append(("Engine/Obs/Memo.cs", "MegaCrit.Sts2.Core.Commands.MelodyCmd." + _old + "(",
+        "NekoComm.Game.GameApiCompat." + _new + "(", 1, "use held melodies after a reset"))
+LOCAL_PATCHES.append(("Engine/Obs/Characters/Fool.cs", "MegaCrit.Sts2.Core.Commands.MelodyCmd.MelodiesThisTurn(",
+    "NekoComm.Game.GameApiCompat.MelodyCount(", 1, "use held melody count after a reset"))
+
+
 def upstream_files(source: UpstreamSource) -> dict[str, str]:
     out = {}
     for path in source.files(UPSTREAM_ROOT + "/"):

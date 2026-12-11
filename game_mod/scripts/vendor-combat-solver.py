@@ -45,7 +45,7 @@ MANIFEST_PATH = SOLVER / "VENDORING-MANIFEST.json"
 
 # --- recipes -------------------------------------------------------------------------------------
 # Non-public instance members read as `<receiver>.<member>`; value = C# type handed to GameRef.Get<T>.
-# Types come from the real sts2.dll metadata (game v0.113.1).
+# Types come from the real sts2.dll metadata (new entries verified on game v0.115.0).
 PRIVATE_MEMBERS: dict[str, str] = {
     # CombatState / CardModel / CardEnergyCost / MonsterModel
     "_nextCreatureId": "uint",
@@ -87,6 +87,9 @@ PRIVATE_MEMBERS: dict[str, str] = {
     "_affectedCardPlay": "object?",
     "_activatedThisCombat": "bool",
     "_blockGainedThisCombat": "bool",
+    "_triggeredCompletions": "HashSet<int>",
+    "_passiveVal": "decimal",
+    "_fakeUpgradeLevel": "int",
 }
 
 # Fields of the non-public nested `XPower.Data` classes returned by PowerModel.GetInternalData<T>()
@@ -102,6 +105,15 @@ INTERNAL_DATA_FIELDS: dict[str, str] = {
     "attacksPlayedThisTurn": "int",
     "cardToClone": "MegaCrit.Sts2.Core.Models.CardModel?",
     "zeroCostAttacksPlayed": "int",
+    "paidCompletions": "HashSet<int>",
+    "alreadyApplied": "bool",
+    "cardsLeft": "int",
+    "cardsPlayedThisTurn": "int",
+    "alreadyActivatedThisTurn": "bool",
+    "cardPlay": "MegaCrit.Sts2.Core.Entities.Cards.CardPlay?",
+    "amountWhenCardStarted": "int",
+    "gaveBonusBlock": "bool",
+    "damageReceivedThisTurn": "decimal",
 }
 
 RNG_CAPTURE_OLD = """    public static HotRngState CaptureRng(Rng rng) => new()
@@ -133,13 +145,19 @@ RNG_CAPTURE_NEW = """    public static HotRngState CaptureRng(Rng rng)
 
 # file (relative to Solver/) -> expected hit counts per recipe kind
 EXPECTED: dict[str, dict[str, int]] = {
-    "HotKernel/Import/HotImportSupport.cs": {"member": 7, "rng": 1},
-    "HotKernel/Import/HotRootBuilder.cs": {"member": 48, "data_inline": 6, "data_local_decl": 2, "data_local_use": 6},
+    "HotKernel/Import/HotImportSupport.cs": {"member": 6, "rng": 1},
+    "HotKernel/Import/HotRootBuilder.cs": {"exact": 2, "member": 48, "data_inline": 11, "data_local_decl": 3, "data_local_use": 11},
     "HotKernel/Import/VanillaRootGate.cs": {"data_inline": 1},
     "Search/PotionRewardOutlook.cs": {"exact": 1},
 }
 
 EXACT: dict[str, list[tuple[str, str]]] = {
+    "HotKernel/Import/HotRootBuilder.cs": [
+        ("possessStrength.GetInternalData<PossessStrengthPower.Data>() is { stolenStrength: { } stolenStrength }",
+         'GameRef.Get<Dictionary<Creature, decimal>>(GameRef.InvokeGeneric(possessStrength, "GetInternalData", "Data")!, "stolenStrength") is { } stolenStrength'),
+        ("possessSpeed.GetInternalData<PossessSpeedPower.Data>() is { stolenDexterity: { } stolenDexterity }",
+         'GameRef.Get<Dictionary<Creature, decimal>>(GameRef.InvokeGeneric(possessSpeed, "GetInternalData", "Data")!, "stolenDexterity") is { } stolenDexterity'),
+    ],
     "Search/PotionRewardOutlook.cs": [
         ("case SilkenTress { IsUsed: false }:",
          'case SilkenTress tress when !GameRef.Get<bool>(tress, "IsUsed"):'),
@@ -305,7 +323,7 @@ def main() -> int:
     if args.refresh_local_patches:
         return refresh_local_patches(rules, args.apply)
     upstream = Path(args.upstream)
-    head = subprocess.run(["git", "-C", str(upstream), "rev-parse", "--short=8", "HEAD"],
+    head = subprocess.run(["git", "-C", str(upstream), "rev-parse", "HEAD"],
                           capture_output=True, check=True, text=True).stdout.strip()
     version = json.loads(subprocess.run(
         ["git", "-C", str(upstream), "show", "HEAD:CombatSolver.json"],

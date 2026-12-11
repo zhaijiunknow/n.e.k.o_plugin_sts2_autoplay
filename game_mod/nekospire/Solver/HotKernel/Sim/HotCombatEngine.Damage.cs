@@ -16,7 +16,13 @@ internal static partial class HotCombatEngine
     internal static int t_lastAttackUnblockedDamage;
 
     [ThreadStatic]
+    internal static int t_lastAttackTotalDamage;
+
+    [ThreadStatic]
     internal static int t_lastAttackTotalPlusOverkill;
+
+    [ThreadStatic]
+    private static int t_lastHitTotalDamage;
 
     [ThreadStatic]
     private static int t_lastHitTotalPlusOverkill;
@@ -124,8 +130,8 @@ internal static partial class HotCombatEngine
 
         decimal block = baseAmount;
 
-        // Card enchantment additive block (Nimble / Goopy — powered card block only)
-        if (isCardBlock && !isUnpowered && cardIdx >= 0 && cardIdx < s.TotalCardCount && s.Cards[cardIdx].EnchId != 0)
+        // Card enchantment additive block (Nimble / Goopy — applies on card block including unpowered e.g. Entrench)
+        if (isCardBlock && cardIdx >= 0 && cardIdx < s.TotalCardCount && s.Cards[cardIdx].EnchId != 0)
         {
             byte eId = s.Cards[cardIdx].EnchId;
             if (eId < rules.Enchantments.Length)
@@ -214,6 +220,11 @@ internal static partial class HotCombatEngine
         if (decimalResult <= 0m)
             return 0;
 
+        // STS2 0.114.0 Hook.ModifyBlock -> AfterModifyingBlockAmount (PaelsLegion.cs:159-175, Vambrace.cs:82-96):
+        // latch block-doubling relics ONLY after final modified block > 0 (not under NoBlockPower / PanicButton).
+        if (isCardBlock && targetSlot == 0 && cardIdx >= 0 && cardIdx < s.TotalCardCount)
+            HotRelics.NotifyAfterModifyingBlockAmount(ref s, rules, cardIdx, decimalResult);
+
         decimal floored = Math.Floor(decimalResult);
         if (floored <= 0m)
             return 0;
@@ -222,10 +233,11 @@ internal static partial class HotCombatEngine
         ref HotCreature target = ref GetCreatureRef(ref s, targetSlot);
         target.Block = (int)Math.Min((long)target.Block + gained, SettlementCeilingLong);
 
-        if (isCardBlock && targetSlot == 0 && gained > 0)
+        if (isCardBlock && targetSlot == 0 && gained > 0 && scratch.CardBlockGainsInCurrentPlay == 0)
         {
+            // STS2 0.114.0 UnmovablePower.cs:35-37: count distinct CardPlays (not individual BlockGainedEntry events).
             s.Counters[(int)HotCounterSlot.CardBlockGainsThisTurn]++;
-            scratch.CardBlockGainsInCurrentPlay++;
+            scratch.CardBlockGainsInCurrentPlay = 1;
         }
 
         if (gained > 0 && (s.ActiveHookMask & (ulong)HotHookMask.AfterBlockGained) != 0)
@@ -281,290 +293,300 @@ internal static partial class HotCombatEngine
         bool isUnblockable,
         int cardIdx,
         ushort cardDefId,
-        bool deferKill = false)
+        bool deferKill = false,
+        bool capOnlyModifiers = false)
     {
+        t_lastHitTotalDamage = 0;
         t_lastHitTotalPlusOverkill = 0;
+        if (!CanDealDamage(ref s, dealerSlot))
+            return 0;
 
-        if (dealerSlot != 0xFF)
+        HotDamageSource source = new(dealerSlot, cardIdx, cardDefId, GetDamageCardUid(in s, cardIdx),
+            isPoweredAttack, isUnblockable, capOnlyModifiers);
+        Span<HotDamageResult> results = stackalloc HotDamageResult[4];
+        int count = SettleDamageTarget(ref s, ref cold, rules, scratch, in source, targetSlot, baseDamage, results);
+        if (count == 0)
         {
-            if (!IsCreatureSlotValid(in s, dealerSlot))
-                return 0;
-            ref readonly HotCreature dealerRef = ref GetCreatureRef(ref s, dealerSlot);
-            if ((dealerRef.Flags & HotCreatureFlags.Alive) == 0 || dealerRef.CurrentHp <= 0)
-                return 0;
+            t_lastHitTotalDamage = 0;
+            t_lastHitTotalPlusOverkill = 0;
+            return 0;
         }
 
+        FinishDamageHit(ref s, ref cold, rules, scratch, in source, results[..count], deferKill);
+        HotDamageResult original = results[0];
+        t_lastHitTotalDamage = original.Blocked + original.Unblocked;
+        t_lastHitTotalPlusOverkill = original.Blocked + original.Unblocked + original.Overkill;
+        return original.Unblocked;
+    }
+
+    private readonly record struct HotDamageSource(
+        byte DealerSlot, int CardIdx, ushort CardDefId, ushort CardUid, bool Powered, bool Unblockable, bool CapOnlyModifiers);
+
+    private readonly record struct HotDamageResult(
+        byte Receiver, int Unblocked, int Overkill, bool Killed,
+        int Blocked = 0, bool BlockBroken = false, bool FullyBlocked = false);
+
+    private static ushort GetDamageCardUid(in CombatHotState s, int cardIdx)
+        => (uint)cardIdx < (uint)s.TotalCardCount ? s.Cards[cardIdx].CardUid : (ushort)0;
+
+    private static bool CanDealDamage(ref CombatHotState s, byte dealerSlot)
+    {
+        if (dealerSlot == 0xFF)
+            return true;
+        if (!IsCreatureSlotValid(in s, dealerSlot))
+            return false;
+        ref readonly HotCreature dealer = ref GetCreatureRef(ref s, dealerSlot);
+        return (dealer.Flags & HotCreatureFlags.Alive) != 0 && dealer.CurrentHp > 0;
+    }
+
+    // One vanilla damage command settles each target before dispatching any of its post-damage results.
+    private static int SettleDamageTarget(
+        ref CombatHotState s, ref HotColdSidecar? cold, HotRules rules, HotExecScratch scratch,
+        in HotDamageSource source, byte targetSlot, int baseDamage, Span<HotDamageResult> results)
+    {
         if (!IsCreatureSlotValid(in s, targetSlot))
             return 0;
-        ref readonly HotCreature initialTargetRef = ref GetCreatureRef(ref s, targetSlot);
-        if ((initialTargetRef.Flags & HotCreatureFlags.Alive) == 0 || initialTargetRef.CurrentHp <= 0)
+        ref HotCreature target = ref GetCreatureRef(ref s, targetSlot);
+        if ((target.Flags & HotCreatureFlags.Alive) == 0 || target.CurrentHp <= 0)
             return 0;
 
-        decimal modifiedAmount = ComputeModifiedDamage(ref s, ref cold, rules, scratch, dealerSlot, targetSlot, baseDamage, isPoweredAttack, cardIdx, cardDefId);
-
-        // Pre-block damage cap (Intangible, HardToKill, HardenedShell)
-        if (modifiedAmount > 0m && (s.ActiveHookMask & (ulong)HotHookMask.ModifyDamageCap) != 0)
-        {
-            HotHookArgs capPre = new()
-            {
-                ActorSlot = dealerSlot,
-                TargetSlot = targetSlot,
-                IsPoweredAttack = isPoweredAttack,
-                IsUnblockable = isUnblockable,
-                BoolFlag = true, // pre-block phase
-                DecimalValue = modifiedAmount,
-            };
-            DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.ModifyDamageCap, ref capPre);
-            modifiedAmount = Math.Max(0m, capPre.DecimalValue);
-        }
-
-        // BeforeDamageReceived hook (Thorns, etc.)
+        int cardIdx = RefreshCardIdxByUid(in s, source.CardIdx, source.CardUid);
+        decimal amount = ComputeModifiedDamage(ref s, ref cold, rules, scratch, source.DealerSlot,
+            targetSlot, baseDamage, source.Powered, cardIdx, source.CardDefId, source.CapOnlyModifiers);
+        decimal modifiedAmount = PreviewDamageCap(ref s, ref cold, rules, scratch, in source,
+            targetSlot, amount, preBlock: true, phase: 0, out _);
+        // STS2 0.115.0 CreatureCmd.cs:334-336: recompute GetDamageResults after BeforeDamageReceived
+        // while keeping modifiedAmount fixed (the earlier pre-hook preview only drives hit VFX).
         if ((s.ActiveHookMask & (ulong)HotHookMask.BeforeDamageReceived) != 0)
         {
-            HotHookArgs beforeArgs = new()
+            HotHookArgs args = new()
             {
-                ActorSlot = dealerSlot,
+                ActorSlot = source.DealerSlot,
                 TargetSlot = targetSlot,
-                CardIdx = cardIdx,
-                CardDefId = cardDefId,
-                IsPoweredAttack = isPoweredAttack,
-                IsUnblockable = isUnblockable,
+                CardIdx = RefreshCardIdxByUid(in s, cardIdx, source.CardUid),
+                CardUid = source.CardUid,
+                CardDefId = source.CardDefId,
+                IsPoweredAttack = source.Powered,
+                IsUnblockable = source.Unblockable,
                 Amount = (int)Math.Clamp(modifiedAmount, 0m, SettlementCeilingDecimal),
             };
-            DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.BeforeDamageReceived, ref beforeArgs);
+            DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.BeforeDamageReceived, ref args);
             if (scratch.NeedsChoice)
                 return 0;
+            target = ref GetCreatureRef(ref s, targetSlot);
         }
 
-        ref readonly HotCreature postBeforeTarget = ref GetCreatureRef(ref s, targetSlot);
-        if ((postBeforeTarget.Flags & HotCreatureFlags.Alive) == 0 || postBeforeTarget.CurrentHp <= 0)
-            return 0;
+        decimal remaining = modifiedAmount;
 
-        decimal damageRemaining = modifiedAmount;
-
-        // Pre-block Wuppy interception when player is targeted on powered attacks (WuppysLoyaltyPower.cs:28-43).
-        // STS2 0.113.1 CreatureCmd.cs:317-356, 455-491: apply HP loss to ALL receivers (Wuppy, Osty, originalTarget)
-        // FIRST, then dispatch post-damage hooks (AfterBlockBroken, AfterCurrentHpChanged, AfterDamageGiven,
-        // AfterDamageReceived) and Kill so e.g. NecroMasteryPower sees Player.IsDead when overkill kills Player.
-        int wuppyLoss = 0;
-        if (targetSlot == 0
-            && isPoweredAttack
-            && damageRemaining > 0m
-            && (s.CombatFlags & HotCombatFlags.HasWuppy) != 0
-            && (s.Wuppy.Flags & HotCreatureFlags.Alive) != 0
-            && (rules.HasRelic(HotRelicId.Wuppy) || GetPowerAmountById(in s, rules, 2, HotPowerId.WuppysLoyaltyPower) > 0))
+        bool redirectToWuppy = targetSlot == 0 && source.Powered && remaining > 0m
+            && (s.CombatFlags & HotCombatFlags.HasWuppy) != 0 && (s.Wuppy.Flags & HotCreatureFlags.Alive) != 0
+            && (rules.HasRelic(HotRelicId.Wuppy) || GetPowerAmountById(in s, rules, 2, HotPowerId.WuppysLoyaltyPower) > 0);
+        HotDamageResult wuppy = default;
+        if (redirectToWuppy)
         {
-            int wuppyDmg = (int)Math.Clamp(damageRemaining, 0m, SettlementCeilingDecimal);
-            int wuppyPrev = s.Wuppy.CurrentHp;
-            bool wuppyKilled = wuppyPrev > 0 && damageRemaining >= wuppyPrev;
-            s.Wuppy.CurrentHp = Math.Max(0, wuppyPrev - wuppyDmg);
-            wuppyLoss = wuppyPrev - s.Wuppy.CurrentHp;
-            int wuppyOverkill = wuppyKilled ? Math.Max(wuppyDmg - wuppyPrev, 0) : 0;
-            if (wuppyKilled || s.Wuppy.CurrentHp <= 0)
-                s.Wuppy.Flags &= ~HotCreatureFlags.Alive;
-            damageRemaining = wuppyOverkill;
+            wuppy = PreviewHpLoss(2, s.Wuppy.CurrentHp, remaining);
+            remaining = wuppy.Overkill;
         }
 
-        // Block absorption (matches SimCreatureState.DamageBlock exact decimal subtraction).
-        ref HotCreature targetRef = ref GetCreatureRef(ref s, targetSlot);
-        int blockBefore = targetRef.Block;
-        decimal blockedDamage = isUnblockable
-            ? 0m
-            : Math.Min((decimal)blockBefore, damageRemaining);
-        int blockedInt = (int)blockedDamage;
-        targetRef.Block -= blockedInt;
-        damageRemaining = Math.Max(damageRemaining - blockedDamage, 0m);
-        bool wasBlockBroken = blockBefore > 0 && targetRef.Block == 0 && !isUnblockable && blockedInt > 0;
+        byte blockSlot = targetSlot is 1 or 2 ? (byte)0 : targetSlot;
+        ref HotCreature blockTarget = ref GetCreatureRef(ref s, blockSlot);
+        decimal blocked = source.Unblockable ? 0m : Math.Min(blockTarget.Block, remaining);
+        bool blockBroken = blocked > 0m && target.Block <= blocked;
+        remaining = PreviewDamageCap(ref s, ref cold, rules, scratch, in source,
+            targetSlot, Math.Max(remaining - blocked, 0m), preBlock: false, phase: 0, out _);
 
-        // Post-block Osty interception when player is targeted on powered attacks (DieForYouPower.cs:15-30).
-        int ostyLoss = 0;
-        bool ostyDiedNow = false;
-        if (targetSlot == 0
-            && isPoweredAttack
-            && damageRemaining > 0m
-            && (s.CombatFlags & HotCombatFlags.HasOsty) != 0
-            && (s.Osty.Flags & HotCreatureFlags.Alive) != 0)
+        bool redirectToOsty = targetSlot == 0 && source.Powered && remaining > 0m
+            && (s.CombatFlags & HotCombatFlags.HasOsty) != 0 && (s.Osty.Flags & HotCreatureFlags.Alive) != 0;
+        HotDamageResult osty = default;
+        ushort ostyBuffer = 0;
+        decimal redirectedAmount = remaining;
+        if (redirectToOsty)
         {
-            int ostyDmg = (int)Math.Clamp(damageRemaining, 0m, SettlementCeilingDecimal);
-            int ostyPrev = s.Osty.CurrentHp;
-            bool ostyKilled = ostyPrev > 0 && damageRemaining >= ostyPrev;
-            s.Osty.CurrentHp = Math.Max(0, ostyPrev - ostyDmg);
-            ostyLoss = ostyPrev - s.Osty.CurrentHp;
-            int ostyOverkill = ostyKilled ? Math.Max(ostyDmg - ostyPrev, 0) : 0;
-            if (ostyKilled || s.Osty.CurrentHp <= 0)
-            {
-                s.Osty.Flags &= ~HotCreatureFlags.Alive;
-                ostyDiedNow = true;
-            }
-            damageRemaining = ostyOverkill;
+            redirectedAmount = PreviewUnblockedDamage(ref s, ref cold, rules, scratch, in source, 1, remaining, out ostyBuffer);
+            osty = PreviewHpLoss(1, s.Osty.CurrentHp, redirectedAmount);
+            remaining = osty.Overkill;
         }
 
-        // Post-block / post-Osty HP loss cap (Buffer, Slippery, BeatingRemnant, TungstenRod)
-        if (damageRemaining > 0m && (s.ActiveHookMask & (ulong)HotHookMask.ModifyDamageCap) != 0)
+        remaining = PreviewUnblockedDamage(ref s, ref cold, rules, scratch, in source, targetSlot, remaining, out ushort targetBuffer);
+        HotDamageResult original = PreviewHpLoss(targetSlot, target.CurrentHp, remaining) with
         {
-            HotHookArgs capPost = new()
-            {
-                ActorSlot = dealerSlot,
-                TargetSlot = targetSlot,
-                IsPoweredAttack = isPoweredAttack,
-                IsUnblockable = isUnblockable,
-                BoolFlag = false, // post-block phase
-                DecimalValue = damageRemaining,
-            };
-            DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.ModifyDamageCap, ref capPost);
-            damageRemaining = Math.Max(0m, capPost.DecimalValue);
-        }
+            Blocked = (int)blocked,
+            BlockBroken = blockBroken,
+            FullyBlocked = !source.Unblockable && (blocked > 0m || target.Block > 0)
+                && decimal.Truncate(redirectToOsty ? redirectedAmount : remaining) == 0m,
+        };
 
-        // Target HP loss (matches SimCreatureState.LoseHp truncation).
-        ref HotCreature target = ref GetCreatureRef(ref s, targetSlot);
-        int hpPrev = target.CurrentHp;
-        bool wasTargetKilled = hpPrev > 0 && damageRemaining >= hpPrev;
-        int hpLoss = (int)Math.Clamp(damageRemaining, 0m, SettlementCeilingDecimal);
-        target.CurrentHp = Math.Max(0, hpPrev - hpLoss);
-        int unblockedDamage = hpPrev - target.CurrentHp;
-        int overkillDamage = wasTargetKilled ? Math.Max(hpLoss - hpPrev, 0) : 0;
-        int hitTotalPlusOverkill = blockedInt + unblockedDamage + overkillDamage;
-        bool wasFullyBlocked = unblockedDamage == 0 && blockedInt > 0;
-
-        // Post-HP-loss hooks for Wuppy / Osty results (CreatureCmd.cs:455-465) — run AFTER target HP loss.
-        if (wuppyLoss > 0 && (s.ActiveHookMask & (ulong)HotHookMask.AfterHpLost) != 0)
+        // Apply the post-BeforeDamageReceived damage calculation to the live receivers.
+        if (redirectToWuppy)
+            s.Wuppy.CurrentHp = Math.Max(0, s.Wuppy.CurrentHp - wuppy.Unblocked);
+        blockTarget.Block = Math.Max(0, blockTarget.Block - original.Blocked);
+        if (blockSlot != targetSlot)
+            target.Block = Math.Max(0, target.Block - original.Blocked);
+        if (redirectToOsty)
         {
-            HotHookArgs wuppyHpArgs = new()
-            {
-                TargetSlot = 2,
-                Amount = wuppyLoss,
-            };
-            DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterHpLost, ref wuppyHpArgs);
-            if (scratch.NeedsChoice)
-            {
-                t_lastHitTotalPlusOverkill = hitTotalPlusOverkill;
-                return unblockedDamage;
-            }
+            s.Osty.CurrentHp = Math.Max(0, s.Osty.CurrentHp - osty.Unblocked);
+            ConsumeDamageBuffer(ref s, rules, 1, ostyBuffer);
         }
+        target.CurrentHp = Math.Max(0, target.CurrentHp - original.Unblocked);
+        ConsumeDamageBuffer(ref s, rules, targetSlot, targetBuffer);
+        HotRelics.RecordEmotionChipDamageIfEligible(ref s, rules, targetSlot, original.FullyBlocked);
 
-        if (ostyLoss > 0 && (s.ActiveHookMask & (ulong)HotHookMask.AfterHpLost) != 0)
-        {
-            HotHookArgs ostyHpArgs = new()
-            {
-                TargetSlot = 1,
-                Amount = ostyLoss,
-            };
-            DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterHpLost, ref ostyHpArgs);
-            if (scratch.NeedsChoice)
-            {
-                t_lastHitTotalPlusOverkill = hitTotalPlusOverkill;
-                return unblockedDamage;
-            }
-        }
-
-        if (wasBlockBroken && (s.ActiveHookMask & (ulong)HotHookMask.AfterBlockBroken) != 0)
-        {
-            HotHookArgs brokenArgs = new()
-            {
-                ActorSlot = dealerSlot,
-                TargetSlot = targetSlot,
-            };
-            DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterBlockBroken, ref brokenArgs);
-            if (scratch.NeedsChoice)
-            {
-                t_lastHitTotalPlusOverkill = hitTotalPlusOverkill;
-                return unblockedDamage;
-            }
-        }
-
-        if (unblockedDamage > 0)
+        if (original.Unblocked > 0)
         {
             if (targetSlot == 0)
             {
                 s.HistoryUnblockedHitsReceived++;
                 s.Counters[(int)HotCounterSlot.HasLostHpThisTurn] = 1;
-                s.Counters[(int)HotCounterSlot.PlayerCumulativeHpLost] += unblockedDamage;
+                s.Counters[(int)HotCounterSlot.PlayerCumulativeHpLost] += original.Unblocked;
             }
             else if (targetSlot >= 3 && scratch.AttackActive)
             {
-                int enemyIdx = targetSlot - 3;
-                if ((uint)enemyIdx < 32u)
-                    scratch.AttackUnblockedEnemyMask |= 1u << enemyIdx;
+                scratch.AttackUnblockedEnemyMask |= 1u << (targetSlot - 3);
             }
             scratch.UnblockedDamageThisPlay = true;
-
-            if ((s.ActiveHookMask & (ulong)HotHookMask.AfterHpLost) != 0)
-            {
-                HotHookArgs hpArgs = new()
-                {
-                    TargetSlot = targetSlot,
-                    Amount = unblockedDamage,
-                };
-                DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterHpLost, ref hpArgs);
-            }
         }
 
-        if (isPoweredAttack && dealerSlot == 0 && targetSlot >= 3)
+        if (source.Powered && source.DealerSlot == 0 && targetSlot >= 3)
             s.Enemies[targetSlot - 3].PoweredHitsFromPlayer++;
 
-        // AfterDamageGiven hook (STS2 0.113.1 CreatureCmd.cs:470-473: runs BEFORE AfterDamageReceived)
-        if ((s.ActiveHookMask & (ulong)HotHookMask.AfterDamageGiven) != 0)
+        results[0] = original;
+        int count = 1;
+        if (blockSlot != targetSlot)
         {
-            HotHookArgs givenArgs = new()
+            results[count++] = new HotDamageResult(blockSlot, 0, 0, false, original.Blocked,
+                original.BlockBroken, original.FullyBlocked);
+        }
+        if (redirectToWuppy)
+            results[count++] = wuppy;
+        if (redirectToOsty)
+            results[count++] = osty;
+        return count;
+    }
+
+    private static HotDamageResult PreviewHpLoss(byte receiver, int currentHp, decimal amount)
+    {
+        int intended = (int)Math.Clamp(amount, 0m, SettlementCeilingDecimal);
+        bool killed = currentHp > 0 && amount >= currentHp;
+        return new HotDamageResult(receiver, Math.Min(currentHp, intended),
+            killed ? Math.Max(0, intended - currentHp) : 0, killed);
+    }
+
+    private static decimal PreviewUnblockedDamage(
+        ref CombatHotState s, ref HotColdSidecar? cold, HotRules rules, HotExecScratch scratch,
+        in HotDamageSource source, byte targetSlot, decimal amount, out ushort buffer)
+    {
+        amount = PreviewDamageCap(ref s, ref cold, rules, scratch, in source, targetSlot, amount,
+            preBlock: false, phase: 1, out _);
+        return PreviewDamageCap(ref s, ref cold, rules, scratch, in source, targetSlot, amount,
+            preBlock: false, phase: 2, out buffer);
+    }
+
+    private static decimal PreviewDamageCap(
+        ref CombatHotState s, ref HotColdSidecar? cold, HotRules rules, HotExecScratch scratch,
+        in HotDamageSource source, byte targetSlot, decimal amount, bool preBlock, int phase, out ushort buffer)
+    {
+        buffer = 0;
+        if (amount <= 0m || (s.ActiveHookMask & (ulong)HotHookMask.ModifyDamageCap) == 0)
+            return amount;
+
+        HotHookArgs args = new()
+        {
+            ActorSlot = source.DealerSlot,
+            TargetSlot = targetSlot,
+            CardDefId = source.CardDefId,
+            IsPoweredAttack = source.Powered,
+            IsUnblockable = source.Unblockable,
+            BoolFlag = preBlock,
+            Amount = phase,
+            DecimalValue = amount,
+        };
+        DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.ModifyDamageCap, ref args);
+        buffer = args.PowerDefId;
+        return Math.Max(0m, args.DecimalValue);
+    }
+
+    private static void ConsumeDamageBuffer(ref CombatHotState s, HotRules rules, byte receiver, ushort powerDefId)
+    {
+        if (powerDefId == 0)
+            return;
+        int powerIdx = FindPowerIndex(in s, receiver, powerDefId);
+        if (powerIdx >= 0)
+            DecrementPowerAt(ref s, rules, powerIdx);
+    }
+
+    private static void FinishDamageHit(
+        ref CombatHotState s, ref HotColdSidecar? cold, HotRules rules, HotExecScratch scratch,
+        in HotDamageSource source, ReadOnlySpan<HotDamageResult> results, bool deferKill = false)
+    {
+        uint killMask = 0;
+        int cardIdx = source.CardIdx;
+        foreach (ref readonly HotDamageResult result in results)
+        {
+            byte receiver = result.Receiver;
+            if (result.BlockBroken && (s.ActiveHookMask & (ulong)HotHookMask.AfterBlockBroken) != 0)
             {
-                ActorSlot = dealerSlot,
-                TargetSlot = targetSlot,
+                HotHookArgs broken = new() { ActorSlot = source.DealerSlot, TargetSlot = receiver };
+                DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterBlockBroken, ref broken);
+                if (scratch.NeedsChoice)
+                    return;
+            }
+            if (result.Unblocked > 0 && (s.ActiveHookMask & (ulong)HotHookMask.AfterHpLost) != 0)
+            {
+                HotHookArgs hp = new() { TargetSlot = receiver, Amount = result.Unblocked };
+                DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterHpLost, ref hp);
+                if (scratch.NeedsChoice)
+                    return;
+            }
+
+            cardIdx = RefreshCardIdxByUid(in s, cardIdx, source.CardUid);
+            HotHookArgs args = new()
+            {
+                ActorSlot = source.DealerSlot,
+                TargetSlot = receiver,
                 CardIdx = cardIdx,
-                CardDefId = cardDefId,
-                IsPoweredAttack = isPoweredAttack,
-                IsUnblockable = isUnblockable,
-                BlockedDamage = blockedInt,
-                UnblockedDamage = unblockedDamage,
-                WasBlockBroken = wasBlockBroken,
-                WasFullyBlocked = wasFullyBlocked,
-                WasTargetKilled = wasTargetKilled,
-                Amount = blockedInt + unblockedDamage,
+                CardUid = source.CardUid,
+                CardDefId = source.CardDefId,
+                IsPoweredAttack = source.Powered,
+                IsUnblockable = source.Unblockable,
+                BlockedDamage = result.Blocked,
+                UnblockedDamage = result.Unblocked,
+                WasBlockBroken = result.BlockBroken,
+                WasFullyBlocked = result.FullyBlocked,
+                WasTargetKilled = result.Killed,
+                Amount = result.Blocked + result.Unblocked,
             };
-            DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterDamageGiven, ref givenArgs);
-            if (scratch.NeedsChoice)
+            if ((s.ActiveHookMask & (ulong)HotHookMask.AfterDamageGiven) != 0)
             {
-                t_lastHitTotalPlusOverkill = hitTotalPlusOverkill;
-                return unblockedDamage;
+                DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterDamageGiven, ref args);
+                if (scratch.NeedsChoice)
+                    return;
+            }
+            if (result.Killed && GetCreatureRef(ref s, receiver).CurrentHp <= 0)
+            {
+                killMask |= 1u << receiver;
+            }
+            else if ((s.ActiveHookMask & (ulong)HotHookMask.AfterDamageReceived) != 0)
+            {
+                args.CardIdx = cardIdx = RefreshCardIdxByUid(in s, cardIdx, source.CardUid);
+                DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterDamageReceived, ref args);
+                if (scratch.NeedsChoice)
+                    return;
             }
         }
 
-        // AfterDamageReceived hook (STS2 0.113.1 CreatureCmd.cs:474-477: skipped when WasTargetKilled && originalTarget.IsDead
-        // so fatal hits that trigger death-preventing revives like LizardTail in Kill() do not fire FlameBarrier/Reflect/etc.)
-        ref readonly HotCreature postGivenTarget = ref GetCreatureRef(ref s, targetSlot);
-        bool targetIsDead = postGivenTarget.CurrentHp <= 0 || (postGivenTarget.Flags & HotCreatureFlags.Alive) == 0;
-        if ((!wasTargetKilled || !targetIsDead) && (s.ActiveHookMask & (ulong)HotHookMask.AfterDamageReceived) != 0)
+        if (deferKill)
+            return;
+        foreach (ref readonly HotDamageResult result in results)
         {
-            HotHookArgs recvArgs = new()
-            {
-                ActorSlot = dealerSlot,
-                TargetSlot = targetSlot,
-                CardIdx = cardIdx,
-                CardDefId = cardDefId,
-                IsPoweredAttack = isPoweredAttack,
-                IsUnblockable = isUnblockable,
-                BlockedDamage = blockedInt,
-                UnblockedDamage = unblockedDamage,
-                WasBlockBroken = wasBlockBroken,
-                WasFullyBlocked = wasFullyBlocked,
-                WasTargetKilled = wasTargetKilled,
-                Amount = blockedInt + unblockedDamage,
-            };
-            DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterDamageReceived, ref recvArgs);
+            uint receiverBit = 1u << result.Receiver;
+            if ((killMask & receiverBit) == 0)
+                continue;
+            killMask &= ~receiverBit;
+            KillCreature(ref s, ref cold, rules, scratch, result.Receiver,
+                sourceCardDefId: source.CardDefId, sourceCardUid: source.CardUid);
             if (scratch.NeedsChoice)
-            {
-                t_lastHitTotalPlusOverkill = hitTotalPlusOverkill;
-                return unblockedDamage;
-            }
+                return;
         }
-
-        if (ostyDiedNow)
-            HotRegentNecro.OnAnyCreatureDeath(ref s, ref cold, rules);
-
-        if (!deferKill && (wasTargetKilled || GetCreatureRef(ref s, targetSlot).CurrentHp <= 0))
-            KillCreature(ref s, ref cold, rules, scratch, targetSlot, force: false);
-
-        t_lastHitTotalPlusOverkill = hitTotalPlusOverkill;
-        return unblockedDamage;
     }
 
     internal static int DamageAllEnemies(
@@ -579,28 +601,35 @@ internal static partial class HotCombatEngine
     {
         Span<byte> targets = stackalloc byte[HotLimits.MaxEnemies];
         int count = SnapshotLivingEnemies(in s, targets);
-        int totalUnblocked = 0;
-        for (int i = 0; i < count; i++)
+        HotDamageSource source = new(dealerSlot, -1, 0, 0, isPoweredAttack, isUnblockable, false);
+        return DealDamageToEnemyTargets(ref s, ref cold, rules, scratch, in source, targets[..count], baseDamage);
+    }
+
+    private static int DealDamageToEnemyTargets(
+        ref CombatHotState s, ref HotColdSidecar? cold, HotRules rules, HotExecScratch scratch,
+        in HotDamageSource source, ReadOnlySpan<byte> targets, int baseDamage)
+    {
+        if (!CanDealDamage(ref s, source.DealerSlot))
+            return 0;
+
+        // Enemy receivers do not redirect to player pets.
+        Span<HotDamageResult> results = stackalloc HotDamageResult[HotLimits.MaxEnemies];
+        int count = 0;
+        int unblocked = 0;
+        foreach (byte enemySlot in targets)
         {
             if (scratch.NeedsChoice)
-                break;
-            byte enemySlot = targets[i];
-            if ((s.Enemies[enemySlot].Vital.Flags & HotCreatureFlags.Alive) == 0)
-                continue;
-            totalUnblocked += DealDamageInternal(ref s, ref cold, rules, scratch, dealerSlot, (byte)(3 + enemySlot), baseDamage, isPoweredAttack, isUnblockable, -1, 0, deferKill: true);
+                return unblocked;
+            int added = SettleDamageTarget(ref s, ref cold, rules, scratch, in source,
+                (byte)(3 + enemySlot), baseDamage, results[count..]);
+            if (added > 0)
+                unblocked += results[count].Unblocked;
+            count += added;
         }
-        for (int i = 0; i < count; i++)
-        {
-            if (scratch.NeedsChoice)
-                break;
-            byte enemySlot = targets[i];
-            if ((s.Enemies[enemySlot].Vital.Flags & HotCreatureFlags.Alive) != 0
-                && s.Enemies[enemySlot].Vital.CurrentHp <= 0)
-            {
-                KillCreature(ref s, ref cold, rules, scratch, (byte)(3 + enemySlot), force: false);
-            }
-        }
-        return totalUnblocked;
+
+        if (!scratch.NeedsChoice)
+            FinishDamageHit(ref s, ref cold, rules, scratch, in source, results[..count]);
+        return unblocked;
     }
 
     internal static int DamageRandomEnemy(
@@ -619,6 +648,178 @@ internal static partial class HotCombatEngine
         return DealDamageInternal(ref s, ref cold, rules, scratch, dealerSlot, (byte)(3 + enemySlot), baseDamage, isPoweredAttack, isUnblockable, -1, 0);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int RefreshCardIdxByUid(in CombatHotState s, int cardIdx, ushort cardUid)
+    {
+        if (cardUid == 0)
+            return cardIdx;
+        if ((uint)cardIdx < (uint)s.TotalCardCount && s.Cards[cardIdx].CardUid == cardUid)
+            return cardIdx;
+        int liveIdx = FindCardIndexByUid(in s, HotPileKind.Play, cardUid);
+        return liveIdx >= 0 ? liveIdx : FindCardIndexByUidAnyPile(in s, cardUid);
+    }
+
+    internal readonly struct HotAttackCommandScope
+    {
+        public readonly byte DealerSlot;
+        public readonly bool WasAttacking;
+        public readonly int PrevAttackCommandSeq;
+        public readonly bool PrevAttackActive;
+        public readonly uint PrevAttackUnblockedEnemyMask;
+        public readonly bool SetIsAttacking;
+
+        public HotAttackCommandScope(
+            byte dealerSlot,
+            bool wasAttacking,
+            int prevAttackCommandSeq,
+            bool prevAttackActive,
+            uint prevAttackUnblockedEnemyMask,
+            bool setIsAttacking)
+        {
+            DealerSlot = dealerSlot;
+            WasAttacking = wasAttacking;
+            PrevAttackCommandSeq = prevAttackCommandSeq;
+            PrevAttackActive = prevAttackActive;
+            PrevAttackUnblockedEnemyMask = prevAttackUnblockedEnemyMask;
+            SetIsAttacking = setIsAttacking;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static HotAttackCommandScope EnterAttackCommand(
+        HotExecScratch scratch,
+        byte dealerSlot,
+        bool setIsAttacking = true)
+    {
+        uint slotBit = dealerSlot < 32 ? (1u << dealerSlot) : 0u;
+        bool wasAttacking = (scratch.AttackingCreatureSlotMask & slotBit) != 0;
+        int prevSeq = scratch.ActiveAttackCommandSeq;
+        bool prevAttackActive = scratch.AttackActive;
+        uint prevUnblockedMask = scratch.AttackUnblockedEnemyMask;
+
+        scratch.ActiveAttackCommandSeq = ++scratch.NextAttackCommandSeq;
+        if (setIsAttacking)
+            scratch.AttackingCreatureSlotMask |= slotBit;
+
+        return new HotAttackCommandScope(
+            dealerSlot,
+            wasAttacking,
+            prevSeq,
+            prevAttackActive,
+            prevUnblockedMask,
+            setIsAttacking);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void ExitAttackCommand(
+        ref CombatHotState s,
+        HotRules rules,
+        HotExecScratch scratch,
+        in HotAttackCommandScope scope)
+    {
+        scratch.AttackActive = scope.PrevAttackActive;
+        scratch.AttackUnblockedEnemyMask = scope.PrevAttackUnblockedEnemyMask;
+        scratch.ActiveAttackCommandSeq = scope.PrevAttackCommandSeq;
+        if (scope.SetIsAttacking && !scope.WasAttacking && scope.DealerSlot < 32)
+            scratch.AttackingCreatureSlotMask &= ~(1u << scope.DealerSlot);
+        if (scope.SetIsAttacking && !scope.WasAttacking && !scratch.NeedsChoice)
+            FlushDeferredDeathCleanup(ref s, rules, scratch, scope.DealerSlot);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool IsDeferredDeathCleanupActive(HotExecScratch scratch, byte slot)
+    {
+        if (slot < 32 && (scratch.AttackingCreatureSlotMask & (1u << slot)) != 0)
+            return true;
+        if (slot >= 3)
+        {
+            int enemySlot = slot - 3;
+            if ((uint)enemySlot < 32u && (scratch.PerformingMoveEnemyMask & (1u << enemySlot)) != 0)
+                return true;
+        }
+        return false;
+    }
+
+    internal static void FlushDeferredDeathCleanup(
+        ref CombatHotState s,
+        HotRules rules,
+        HotExecScratch scratch,
+        byte slot)
+    {
+        if (slot >= 32)
+            return;
+        uint slotBit = 1u << slot;
+        if ((scratch.DeferredDeathCleanupSlotMask & slotBit) == 0)
+            return;
+        if (IsDeferredDeathCleanupActive(scratch, slot))
+            return;
+
+        scratch.DeferredDeathCleanupSlotMask &= ~slotBit;
+
+        if (slot == 0)
+        {
+            if ((s.Player.Flags & HotCreatureFlags.Alive) == 0)
+            {
+                RemoveAllPowersForOwner(ref s, 0);
+                s.CombatFlags &= ~HotCombatFlags.PlayerHooksActive;
+                s.ActiveHookMask = RecomputeActiveHookMask(in s, rules);
+            }
+            return;
+        }
+
+        if (slot == 1)
+        {
+            if ((s.Osty.Flags & HotCreatureFlags.Alive) == 0)
+            {
+                RemoveDeadPetPowers(ref s, rules, ownerSlot: 1, keepPowerId: HotPowerId.DieForYouPower);
+                s.ActiveHookMask = RecomputeActiveHookMask(in s, rules);
+            }
+            return;
+        }
+
+        if (slot == 2)
+        {
+            if ((s.Wuppy.Flags & HotCreatureFlags.Alive) == 0)
+            {
+                RemoveDeadPetPowers(ref s, rules, ownerSlot: 2, keepPowerId: HotPowerId.WuppysLoyaltyPower);
+                s.ActiveHookMask = RecomputeActiveHookMask(in s, rules);
+            }
+            return;
+        }
+
+        byte enemySlot = (byte)(slot - 3);
+        if (enemySlot >= s.EnemyCount)
+            return;
+
+        bool alive = (s.Enemies[enemySlot].Vital.Flags & HotCreatureFlags.Alive) != 0;
+        if (alive)
+        {
+            // STS2 0.114.0 MonsterModel.cs:458 / AttackCommand.cs:552 guard deferred RemoveAllPowersAfterDeath
+            // on Creature.IsDead; a creature revived mid-move (e.g. WaterfallGiant SteamEruptionPower) keeps its powers.
+            return;
+        }
+
+        if (s.Enemies[enemySlot].DeathPhase == HotDeathPhase.Reviving)
+        {
+            HotMonsters.RemovePowersAfterDeath(ref s, rules, slot, removeAllBecauseDeparted: false);
+        }
+        else
+        {
+            if (HotMonsters.ShouldEnemyBeRemovedFromCombatAfterDeath(in s, rules, slot)
+                && (s.Enemies[enemySlot].Vital.Flags & HotCreatureFlags.ActiveInRoster) != 0)
+            {
+                s.Enemies[enemySlot].Vital.Flags &= ~HotCreatureFlags.ActiveInRoster;
+                HotMonsters.RemoveFromActiveEnemyRoster(ref s, enemySlot);
+            }
+
+            bool removedVitalSpark = RemoveDeadEnemyPowers(ref s, rules, enemySlot, slot);
+            if (removedVitalSpark)
+                HotMonsters.ClearCardAffliction(ref s, rules, HotAfflictionId.Tainted);
+        }
+
+        s.ActiveHookMask = RecomputeActiveHookMask(in s, rules);
+    }
+
     internal static void ExecuteDealerSingleTargetAttack(
         ref CombatHotState s,
         ref HotColdSidecar? cold,
@@ -633,43 +834,64 @@ internal static partial class HotCombatEngine
         bool powered)
     {
         t_lastAttackUnblockedDamage = 0;
+        t_lastAttackTotalDamage = 0;
         t_lastAttackTotalPlusOverkill = 0;
-        if (IsOverOrEnding(in s) || !IsValidEnemyTarget(in s, targetEnemySlot))
+        if (IsOverOrEnding(in s) || (uint)targetEnemySlot >= (uint)s.EnemyCount)
+            return;
+        if (dealerSlot == 0 && (s.Player.Flags & HotCreatureFlags.Alive) == 0)
             return;
         if (dealerSlot == 1 && ((s.CombatFlags & HotCombatFlags.HasOsty) == 0 || (s.Osty.Flags & HotCreatureFlags.Alive) == 0))
             return;
         if (cardDefId == 0 && cardIdx >= 0 && cardIdx < s.TotalCardCount)
             cardDefId = s.Cards[cardIdx].CardDefId;
+        ushort cardUid = (uint)cardIdx < (uint)s.TotalCardCount ? s.Cards[cardIdx].CardUid : (ushort)0;
 
         if (hits < 0)
             hits = 0;
         hits = ApplyModifyAttackHitCount(rules, cardDefId, hits);
         byte targetCreatureSlot = (byte)(3 + targetEnemySlot);
 
-        BeginAttackHooks(ref s, ref cold, rules, scratch, dealerSlot, cardIdx, cardDefId, powered);
-        scratch.AttackActive = true;
         int totalUnblocked = 0;
+        int totalDamage = 0;
         int totalPlusOverkill = 0;
-        for (int h = 0; h < hits; h++)
+        HotAttackCommandScope scope = EnterAttackCommand(scratch, dealerSlot);
+        try
         {
-            if (IsOverOrEnding(in s)
-                || (s.Enemies[targetEnemySlot].Vital.Flags & HotCreatureFlags.Alive) == 0
-                || scratch.NeedsChoice)
+            BeginAttackHooks(ref s, ref cold, rules, scratch, dealerSlot, cardIdx, cardDefId, powered, singleTargetSlot: targetCreatureSlot);
+            scratch.AttackActive = true;
+            for (int h = 0; h < hits; h++)
             {
-                break;
+                if (IsOverOrEnding(in s)
+                    || !IsValidEnemyTarget(in s, targetEnemySlot)
+                    || scratch.NeedsChoice)
+                {
+                    break;
+                }
+                if (dealerSlot == 0 && (s.Player.Flags & HotCreatureFlags.Alive) == 0)
+                    break;
+                if (dealerSlot == 1 && (s.Osty.Flags & HotCreatureFlags.Alive) == 0)
+                    break;
+                cardIdx = RefreshCardIdxByUid(in s, cardIdx, cardUid);
+                totalUnblocked += DealDamageInternal(ref s, ref cold, rules, scratch, dealerSlot, targetCreatureSlot, baseDamage, isPoweredAttack: powered, isUnblockable: false, cardIdx: cardIdx, cardDefId: cardDefId);
+                totalDamage += t_lastHitTotalDamage;
+                totalPlusOverkill += t_lastHitTotalPlusOverkill;
             }
-            if (dealerSlot == 0 && (s.Player.Flags & HotCreatureFlags.Alive) == 0)
-                break;
-            if (dealerSlot == 1 && (s.Osty.Flags & HotCreatureFlags.Alive) == 0)
-                break;
-            totalUnblocked += DealDamageInternal(ref s, ref cold, rules, scratch, dealerSlot, targetCreatureSlot, baseDamage, isPoweredAttack: powered, isUnblockable: false, cardIdx: cardIdx, cardDefId: cardDefId);
-            totalPlusOverkill += t_lastHitTotalPlusOverkill;
+            scratch.AttackActive = false;
+            t_lastAttackUnblockedDamage = totalUnblocked;
+            t_lastAttackTotalDamage = totalDamage;
+            t_lastAttackTotalPlusOverkill = totalPlusOverkill;
+            if (!scratch.NeedsChoice)
+            {
+                cardIdx = RefreshCardIdxByUid(in s, cardIdx, cardUid);
+                EndAttackHooks(ref s, ref cold, rules, scratch, dealerSlot, cardIdx, cardDefId, powered);
+            }
         }
-        scratch.AttackActive = false;
+        finally
+        {
+            ExitAttackCommand(ref s, rules, scratch, in scope);
+        }
         t_lastAttackUnblockedDamage = totalUnblocked;
-        t_lastAttackTotalPlusOverkill = totalPlusOverkill;
-        EndAttackHooks(ref s, ref cold, rules, scratch, dealerSlot, cardIdx, cardDefId, powered);
-        t_lastAttackUnblockedDamage = totalUnblocked;
+        t_lastAttackTotalDamage = totalDamage;
         t_lastAttackTotalPlusOverkill = totalPlusOverkill;
     }
 
@@ -691,54 +913,45 @@ internal static partial class HotCombatEngine
             return;
         if (cardDefId == 0 && cardIdx >= 0 && cardIdx < s.TotalCardCount)
             cardDefId = s.Cards[cardIdx].CardDefId;
+        ushort cardUid = (uint)cardIdx < (uint)s.TotalCardCount ? s.Cards[cardIdx].CardUid : (ushort)0;
 
         if (hits < 0)
             hits = 0;
         hits = ApplyModifyAttackHitCount(rules, cardDefId, hits);
         Span<byte> targets = stackalloc byte[HotLimits.MaxEnemies];
 
-        BeginAttackHooks(ref s, ref cold, rules, scratch, dealerSlot, cardIdx, cardDefId, powered);
-        scratch.AttackActive = true;
-        for (int h = 0; h < hits; h++)
+        HotAttackCommandScope scope = EnterAttackCommand(scratch, dealerSlot);
+        try
         {
-            if (IsOverOrEnding(in s) || scratch.NeedsChoice)
-                break;
-            if (dealerSlot == 0 && (s.Player.Flags & HotCreatureFlags.Alive) == 0)
-                break;
-            if (dealerSlot == 1 && (s.Osty.Flags & HotCreatureFlags.Alive) == 0)
-                break;
-
-            int targetCount = SnapshotLivingEnemies(in s, targets);
-            if (targetCount == 0)
-                break;
-
-            for (int t = 0; t < targetCount; t++)
+            BeginAttackHooks(ref s, ref cold, rules, scratch, dealerSlot, cardIdx, cardDefId, powered);
+            scratch.AttackActive = true;
+            for (int h = 0; h < hits; h++)
             {
-                if (scratch.NeedsChoice)
+                if (IsOverOrEnding(in s) || scratch.NeedsChoice)
                     break;
                 if (dealerSlot == 0 && (s.Player.Flags & HotCreatureFlags.Alive) == 0)
                     break;
                 if (dealerSlot == 1 && (s.Osty.Flags & HotCreatureFlags.Alive) == 0)
                     break;
-                byte enemySlot = targets[t];
-                if ((s.Enemies[enemySlot].Vital.Flags & HotCreatureFlags.Alive) == 0)
-                    continue;
-                DealDamageInternal(ref s, ref cold, rules, scratch, dealerSlot, (byte)(3 + enemySlot), baseDamage, isPoweredAttack: powered, isUnblockable: false, cardIdx: cardIdx, cardDefId: cardDefId, deferKill: true);
-            }
-            for (int t = 0; t < targetCount; t++)
-            {
-                if (scratch.NeedsChoice)
+
+                int targetCount = SnapshotLivingEnemies(in s, targets);
+                if (targetCount == 0)
                     break;
-                byte enemySlot = targets[t];
-                if ((s.Enemies[enemySlot].Vital.Flags & HotCreatureFlags.Alive) != 0
-                    && s.Enemies[enemySlot].Vital.CurrentHp <= 0)
-                {
-                    KillCreature(ref s, ref cold, rules, scratch, (byte)(3 + enemySlot), force: false);
-                }
+
+                HotDamageSource source = new(dealerSlot, cardIdx, cardDefId, cardUid, powered, false, false);
+                DealDamageToEnemyTargets(ref s, ref cold, rules, scratch, in source, targets[..targetCount], baseDamage);
+            }
+            scratch.AttackActive = false;
+            if (!scratch.NeedsChoice)
+            {
+                cardIdx = RefreshCardIdxByUid(in s, cardIdx, cardUid);
+                EndAttackHooks(ref s, ref cold, rules, scratch, dealerSlot, cardIdx, cardDefId, powered);
             }
         }
-        scratch.AttackActive = false;
-        EndAttackHooks(ref s, ref cold, rules, scratch, dealerSlot, cardIdx, cardDefId, powered);
+        finally
+        {
+            ExitAttackCommand(ref s, rules, scratch, in scope);
+        }
     }
 
     internal static void ExecuteDealerRandomEnemyAttack(
@@ -759,28 +972,42 @@ internal static partial class HotCombatEngine
             return;
         if (cardDefId == 0 && cardIdx >= 0 && cardIdx < s.TotalCardCount)
             cardDefId = s.Cards[cardIdx].CardDefId;
+        ushort cardUid = (uint)cardIdx < (uint)s.TotalCardCount ? s.Cards[cardIdx].CardUid : (ushort)0;
 
         if (hits < 0)
             hits = 0;
         hits = ApplyModifyAttackHitCount(rules, cardDefId, hits);
 
-        BeginAttackHooks(ref s, ref cold, rules, scratch, dealerSlot, cardIdx, cardDefId, powered);
-        scratch.AttackActive = true;
-        for (int h = 0; h < hits; h++)
+        HotAttackCommandScope scope = EnterAttackCommand(scratch, dealerSlot);
+        try
         {
-            if (IsOverOrEnding(in s) || scratch.NeedsChoice)
-                break;
-            if (dealerSlot == 0 && (s.Player.Flags & HotCreatureFlags.Alive) == 0)
-                break;
-            if (dealerSlot == 1 && (s.Osty.Flags & HotCreatureFlags.Alive) == 0)
-                break;
-            int enemySlot = PickRandomLivingEnemySlot(ref s);
-            if (enemySlot < 0)
-                break;
-            DealDamageInternal(ref s, ref cold, rules, scratch, dealerSlot, (byte)(3 + enemySlot), baseDamage, isPoweredAttack: powered, isUnblockable: false, cardIdx: cardIdx, cardDefId: cardDefId);
+            BeginAttackHooks(ref s, ref cold, rules, scratch, dealerSlot, cardIdx, cardDefId, powered);
+            scratch.AttackActive = true;
+            for (int h = 0; h < hits; h++)
+            {
+                if (IsOverOrEnding(in s) || scratch.NeedsChoice)
+                    break;
+                if (dealerSlot == 0 && (s.Player.Flags & HotCreatureFlags.Alive) == 0)
+                    break;
+                if (dealerSlot == 1 && (s.Osty.Flags & HotCreatureFlags.Alive) == 0)
+                    break;
+                int enemySlot = PickRandomLivingEnemySlot(ref s);
+                if (enemySlot < 0)
+                    break;
+                cardIdx = RefreshCardIdxByUid(in s, cardIdx, cardUid);
+                DealDamageInternal(ref s, ref cold, rules, scratch, dealerSlot, (byte)(3 + enemySlot), baseDamage, isPoweredAttack: powered, isUnblockable: false, cardIdx: cardIdx, cardDefId: cardDefId);
+            }
+            scratch.AttackActive = false;
+            if (!scratch.NeedsChoice)
+            {
+                cardIdx = RefreshCardIdxByUid(in s, cardIdx, cardUid);
+                EndAttackHooks(ref s, ref cold, rules, scratch, dealerSlot, cardIdx, cardDefId, powered);
+            }
         }
-        scratch.AttackActive = false;
-        EndAttackHooks(ref s, ref cold, rules, scratch, dealerSlot, cardIdx, cardDefId, powered);
+        finally
+        {
+            ExitAttackCommand(ref s, rules, scratch, in scope);
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -804,11 +1031,22 @@ internal static partial class HotCombatEngine
         int baseDamage,
         bool isPoweredAttack,
         int cardIdx,
-        ushort cardDefId)
+        ushort cardDefId,
+        bool capOnlyModifiers = false)
     {
         decimal damage = baseDamage;
-        if (!isPoweredAttack)
+        if (capOnlyModifiers || !isPoweredAttack)
             return Math.Max(0m, damage);
+
+        if (cold != null && cardIdx >= 0 && cardIdx < s.TotalCardCount && cardDefId > 0 && cardDefId < rules.Cards.Length)
+        {
+            HotCardDef def = rules.Cards[cardDefId];
+            if (def.Var0Index < def.OrderedVarNames.Length
+                && string.Equals(def.OrderedVarNames[def.Var0Index], "Damage", StringComparison.Ordinal))
+            {
+                damage += HotColdSidecar.GetDecimalVarDelta(cold, s.Cards[cardIdx].CardUid);
+            }
+        }
 
         // Card enchantment additive & multiplicative damage (Hook.ModifyDamage lines 1541-1551:
         // EnchantDamageAdditive then EnchantDamageMultiplicative run BEFORE Strength/Vigor/Weak/Vulnerable).
@@ -973,21 +1211,28 @@ internal static partial class HotCombatEngine
         HotRules rules,
         HotExecScratch scratch,
         byte targetSlot,
-        int amount)
+        int amount,
+        ushort cardDefId = 0)
     {
         if (amount <= 0 || !IsCreatureSlotValid(in s, targetSlot))
             return;
         ref HotCreature c = ref GetCreatureRef(ref s, targetSlot);
         if ((c.Flags & HotCreatureFlags.Alive) == 0)
             return;
-        int newMax = Math.Max(1, c.MaxHp - amount);
-        if (c.CurrentHp > newMax)
+        // STS2 0.114.0 CreatureCmd.cs:1076-1086: compute unclamped newMaxHp first and deal CurrentHp - newMaxHp
+        // unblockable damage (which can be lethal and trigger FairyInABottle/LizardTail) BEFORE clamping MaxHp >= 1.
+        int unclampedMax = c.MaxHp - amount;
+        if (c.CurrentHp > unclampedMax)
         {
-            DealDamageInternal(ref s, ref cold, rules, scratch, dealerSlot: 0xFF, targetSlot: targetSlot, baseDamage: c.CurrentHp - newMax, isPoweredAttack: false, isUnblockable: true, -1, 0);
+            DealDamageInternal(ref s, ref cold, rules, scratch, dealerSlot: 0xFF, targetSlot: targetSlot, baseDamage: c.CurrentHp - unclampedMax, isPoweredAttack: false, isUnblockable: true, -1, cardDefId);
             if (scratch.NeedsChoice)
                 return;
         }
-        GetCreatureRef(ref s, targetSlot).MaxHp = newMax;
+        int newMax = Math.Max(1, unclampedMax);
+        ref HotCreature target = ref GetCreatureRef(ref s, targetSlot);
+        target.MaxHp = newMax;
+        if (target.CurrentHp > newMax)
+            target.CurrentHp = newMax;
     }
 
     internal static void GainEnergy(ref CombatHotState s, HotRules rules, int amount)
@@ -1031,50 +1276,7 @@ internal static partial class HotCombatEngine
         HotRules rules,
         HotExecScratch scratch,
         int amount)
-    {
-        if (IsOverOrEnding(in s) || scratch.NeedsChoice)
-            return;
-
-        ushort bladeDefId = rules.GetCardDefId(HotCustomCardId.SovereignBlade);
-        if (bladeDefId == 0)
-            return;
-
-        bool hasUnexhaustedBlade = false;
-        int total = s.TotalCardCount;
-        int exhStart = s.ExhaustStart;
-        int exhEnd = exhStart + s.ExhaustCount;
-        for (int i = 0; i < total; i++)
-        {
-            if (i >= exhStart && i < exhEnd)
-                continue;
-            ref readonly HotCard c = ref s.Cards[i];
-            if (c.CardDefId == bladeDefId && (c.Flags & HotCardFlags.IsDupe) == 0)
-            {
-                hasUnexhaustedBlade = true;
-                break;
-            }
-        }
-
-        if (!hasUnexhaustedBlade)
-        {
-            int idx = AddGeneratedFixedCard(ref s, ref cold, rules, scratch, bladeDefId, HotPileKind.Hand, -1, upgraded: false, createdByPlayer: true);
-            if (idx >= 0)
-                s.Cards[idx].Flags |= HotCardFlags.SovereignBladeCreatedThroughForge;
-            if (scratch.NeedsChoice)
-                return;
-        }
-
-        total = s.TotalCardCount;
-        for (int i = 0; i < total; i++)
-        {
-            ref HotCard c = ref s.Cards[i];
-            if (c.CardDefId == bladeDefId && (c.Flags & HotCardFlags.IsDupe) == 0)
-            {
-                c.Var0Delta = (short)(c.Var0Delta + amount);
-                c.CardPrivate += amount;
-            }
-        }
-    }
+        => HotRegentNecro.Forge(ref s, ref cold, rules, scratch, amount);
 
     internal static void SummonOsty(
         ref CombatHotState s,
@@ -1162,17 +1364,26 @@ internal static partial class HotCombatEngine
         byte applierSlot,
         HotPowerId baseStatPowerId,
         HotPowerId tempPowerId,
-        int signedDelta)
+        int signedDelta,
+        bool isCardSource = false)
     {
         if (signedDelta == 0)
             return;
-        ushort baseDefId = rules.GetPowerDefId(baseStatPowerId);
         ushort tempDefId = rules.GetPowerDefId(tempPowerId);
+        if (tempDefId != 0
+            && TryGetTemporaryStatInfo(tempPowerId, out HotPowerId mappedBaseStatId, out int mappedRetireSign)
+            && mappedBaseStatId == baseStatPowerId
+            && Math.Sign(signedDelta) == -mappedRetireSign)
+        {
+            ApplyPowerCore(ref s, ref cold, rules, scratch, ownerSlot, applierSlot, tempDefId, Math.Abs(signedDelta), isCardSource);
+            return;
+        }
+        ushort baseDefId = rules.GetPowerDefId(baseStatPowerId);
         int applied = baseDefId != 0
-            ? ApplyPowerCore(ref s, ref cold, rules, scratch, ownerSlot, applierSlot, baseDefId, signedDelta, isCardSource: false)
+            ? ApplyPowerCore(ref s, ref cold, rules, scratch, ownerSlot, applierSlot, baseDefId, signedDelta, isCardSource)
             : 0;
         if (applied != 0 && tempDefId != 0)
-            ApplyPowerRaw(ref s, ref cold, rules, scratch, ownerSlot, applierSlot, tempDefId, Math.Abs(applied), isCardSource: false);
+            ApplyPowerRaw(ref s, ref cold, rules, scratch, ownerSlot, applierSlot, tempDefId, Math.Abs(signedDelta), isCardSource: false);
     }
 
     private static int ApplyPowerCore(
@@ -1189,26 +1400,39 @@ internal static partial class HotCombatEngine
         if (amount == 0 || powerDefId == 0 || powerDefId >= rules.Powers.Length)
             return 0;
 
-        HotPowerId pid = rules.Powers[powerDefId].PowerId;
+        HotPowerDef def = rules.Powers[powerDefId];
+        HotPowerId pid = def.PowerId;
 
-        // Automatic STS2 temporary-stat handling (e.g. FlexPotionPower -> +Strength + FlexPotionPower,
-        // DarkShacklesPower/PiercingWailPower/ShacklingPotionPower -> -Strength + temp recovery power).
+        // Automatic STS2 temporary-stat handling matching PowerCmd.cs:124-161,
+        // UnsettlingLamp.cs:72-134,169-172, RuinedHelmet.cs:32-53, TemporaryStrengthPower.cs:134-137:
+        // 1. Run pre-hooks (UnsettlingLamp) + Artifact negation on the temporary power FIRST -> tempAmt.
+        //    If blocked (0), return 0 without touching the base stat power.
+        // 2. Apply base stat with -retireSign * tempAmt and isCardSource: false (prevents UnsettlingLamp
+        //    from double-dipping, while still letting RuinedHelmet double positive StrengthPower > 0).
+        // 3. Apply/stack the temporary power with tempAmt skipping pre-hooks & Artifact (already resolved in step 1).
         if (amount > 0 && TryGetTemporaryStatInfo(pid, out HotPowerId baseStatId, out int retireSign))
         {
-            int immediateDelta = -retireSign * amount;
+            if (!IsCreatureSlotValid(in s, ownerSlot))
+                return 0;
+            if ((GetCreatureRef(ref s, ownerSlot).Flags & HotCreatureFlags.Alive) == 0)
+                return 0;
+
+            int tempAmt = TryResolvePowerPreHooksAndArtifact(
+                ref s, ref cold, rules, scratch, ownerSlot, applierSlot, powerDefId, def, pid, amount, isCardSource);
+            if (tempAmt == 0)
+                return 0;
+
             ushort baseDefId = rules.GetPowerDefId(baseStatId);
-            int appliedStat = baseDefId != 0
-                ? ApplyPowerRaw(ref s, ref cold, rules, scratch, ownerSlot, applierSlot, baseDefId, immediateDelta, isCardSource)
-                : 0;
-            if (appliedStat == 0)
-                return 0; // Blocked by Artifact
-            return ApplyPowerRaw(ref s, ref cold, rules, scratch, ownerSlot, applierSlot, powerDefId, Math.Abs(appliedStat), isCardSource: false);
+            if (baseDefId != 0)
+                ApplyPowerRaw(ref s, ref cold, rules, scratch, ownerSlot, applierSlot, baseDefId, -retireSign * tempAmt, isCardSource: false);
+
+            return ApplyPowerRaw(ref s, ref cold, rules, scratch, ownerSlot, applierSlot, powerDefId, tempAmt, isCardSource: false, skipPreHooksAndArtifact: true);
         }
 
         return ApplyPowerRaw(ref s, ref cold, rules, scratch, ownerSlot, applierSlot, powerDefId, amount, isCardSource);
     }
 
-    private static int ApplyPowerRaw(
+    private static int TryResolvePowerPreHooksAndArtifact(
         ref CombatHotState s,
         ref HotColdSidecar? cold,
         HotRules rules,
@@ -1216,20 +1440,13 @@ internal static partial class HotCombatEngine
         byte ownerSlot,
         byte applierSlot,
         ushort powerDefId,
+        HotPowerDef def,
+        HotPowerId pid,
         int amount,
         bool isCardSource)
     {
-        if (amount == 0 || powerDefId == 0 || powerDefId >= rules.Powers.Length)
-            return 0;
-        if (!IsCreatureSlotValid(in s, ownerSlot))
-            return 0;
-        if ((GetCreatureRef(ref s, ownerSlot).Flags & HotCreatureFlags.Alive) == 0)
-            return 0;
-
-        HotPowerDef def = rules.Powers[powerDefId];
-        HotPowerId pid = def.PowerId;
-
-        // BeforePowerAmountChanged hook (SneckoSkull +1 Poison, UnsettlingLamp, etc.)
+        // STS2 0.114.0 Hook.cs:1963-1987 (ModifyPowerAmountGiven): run Pass 1 ALL additive modifiers
+        // (SneckoSkull +1) BEFORE Pass 2 ALL multiplicative modifiers (UnsettlingLamp x2, RuinedHelmet x2).
         if (scratch != null && (s.ActiveHookMask & (ulong)HotHookMask.BeforePowerAmountChanged) != 0)
         {
             HotHookArgs preArgs = new()
@@ -1240,7 +1457,13 @@ internal static partial class HotCombatEngine
                 Amount = amount,
                 BoolFlag = true,
                 IsCardBlock = isCardSource,
+                PlayIndex = 0, // Pass 1: additive
             };
+            DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.BeforePowerAmountChanged, ref preArgs);
+            if (!preArgs.BoolFlag || preArgs.Amount == 0)
+                return 0;
+
+            preArgs.PlayIndex = 1; // Pass 2: multiplicative
             DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.BeforePowerAmountChanged, ref preArgs);
             if (!preArgs.BoolFlag || preArgs.Amount == 0)
                 return 0;
@@ -1269,6 +1492,43 @@ internal static partial class HotCombatEngine
                 return 0;
             }
         }
+
+        return amount;
+    }
+
+    private static int ApplyPowerRaw(
+        ref CombatHotState s,
+        ref HotColdSidecar? cold,
+        HotRules rules,
+        HotExecScratch? scratch,
+        byte ownerSlot,
+        byte applierSlot,
+        ushort powerDefId,
+        int amount,
+        bool isCardSource,
+        bool skipPreHooksAndArtifact = false)
+    {
+        if (amount == 0 || powerDefId == 0 || powerDefId >= rules.Powers.Length)
+            return 0;
+        if (!IsCreatureSlotValid(in s, ownerSlot))
+            return 0;
+        if ((GetCreatureRef(ref s, ownerSlot).Flags & HotCreatureFlags.Alive) == 0)
+            return 0;
+
+        HotPowerDef def = rules.Powers[powerDefId];
+        HotPowerId pid = def.PowerId;
+
+        if (!skipPreHooksAndArtifact)
+        {
+            amount = TryResolvePowerPreHooksAndArtifact(
+                ref s, ref cold, rules, scratch, ownerSlot, applierSlot, powerDefId, def, pid, amount, isCardSource);
+            if (amount == 0)
+                return 0;
+        }
+
+        bool allowNegative = pid is HotPowerId.StrengthPower or HotPowerId.DexterityPower or HotPowerId.FocusPower or HotPowerId.ShrinkPower
+            || powerDefId == rules.StrengthPowerDefId
+            || powerDefId == rules.DexterityPowerDefId;
 
         int existingIdx = def.InstanceType switch
         {
@@ -1323,11 +1583,8 @@ internal static partial class HotCombatEngine
             if (pid == HotPowerId.PanachePower)
                 flags |= HotPowerFlags.BoolAux;
 
-            // LullabyPower.AfterApplied (LullabyPower.cs:44-51): if Cho, Wah, and Ki were all already
-            // played this turn when Lullaby is applied, ProccdThisTurn starts true.
-            if (pid == HotPowerId.LullabyPower && ownerSlot == 0 && newAmount > 0 && HotFoolTarot.CountMelodies(in s) >= 3)
-                flags |= HotPowerFlags.BoolAux;
-
+            // LullabyPower.AfterApplied (v0.115.0 LullabyPower.cs:39-47): if Cho, Wah, and Ki are all already
+            // active when a new Lullaby instance is applied, record the current melody reset round bit in Aux0.
             // Note: InfernoPower and EnnuiPower start at CanonicalVar 0 (SelfDamage=0 / Cards=0) and
             // are incremented by Inferno/Ennui OnPlay in HotCombatEngine.Bytecode.cs:197-202.
             int initAux0 = pid switch
@@ -1340,6 +1597,8 @@ internal static partial class HotCombatEngine
                 HotPowerId.WitheringPresencePower => 6,
                 HotPowerId.JugglingPower => s.Counters[(int)HotCounterSlot.AttackPlayStartsThisTurn],
                 HotPowerId.FeralPower => s.Counters[(int)HotCounterSlot.ZeroCostAttackStartsThisTurn],
+                HotPowerId.PhantomBladesPower when ownerSlot == 0 && s.Counters[(int)HotCounterSlot.ShivPlaysFinishedThisTurn] > 0 => 1,
+                HotPowerId.LullabyPower when ownerSlot == 0 && newAmount > 0 && HotFoolTarot.CountMelodies(in s) >= 3 => HotFoolState.GetMelodyCompletionBit(s.Fool.MelodyResets),
                 _ => 0,
             };
 
@@ -1570,16 +1829,43 @@ internal static partial class HotCombatEngine
         HotRules rules,
         HotExecScratch scratch,
         byte targetSlot,
-        bool force = false)
+        bool force = false,
+        ushort sourceCardDefId = 0,
+        ushort sourceCardUid = 0)
     {
         if (!IsCreatureSlotValid(in s, targetSlot))
             return;
         if ((GetCreatureRef(ref s, targetSlot).Flags & HotCreatureFlags.Alive) == 0)
             return;
 
-        // Death prevention (LizardTail / ShouldDie hooks + Fairy in a Bottle auto-revive)
-        if (!force)
+        // STS2 0.113.1 CreatureCmd.cs:605-610 (KillWithoutCheckingWinCondition):
+        // unconditionally drop player HP to 0 and fire AfterCurrentHpChanged (AfterHpLost)
+        // BEFORE Hook.ShouldDie / death-prevention revives (FairyInABottle, LizardTail).
+        if (targetSlot == 0 && s.Player.CurrentHp > 0)
         {
+            int preKillLoss = s.Player.CurrentHp;
+            s.Player.CurrentHp = 0;
+            // Damage settlement already zeroes HP and records its own loss.
+            s.Counters[(int)HotCounterSlot.PlayerCumulativeHpLost] += preKillLoss;
+            s.Counters[(int)HotCounterSlot.HasLostHpThisTurn] = 1;
+            if ((s.ActiveHookMask & (ulong)HotHookMask.AfterHpLost) != 0)
+            {
+                HotHookArgs hpArgs = new()
+                {
+                    TargetSlot = 0,
+                    Amount = preKillLoss,
+                };
+                DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterHpLost, ref hpArgs);
+            }
+        }
+
+        // Death prevention: Fairy in a Bottle (ShouldDie) before LizardTail (ShouldDieLate),
+        // matching STS2 0.113.1 Hook.cs:2335-2355 and CreatureCmd.cs:613,675-679.
+        if (!force && (targetSlot != 0 || s.Player.MaxHp > 0))
+        {
+            if (targetSlot == 0 && HotPotions.TryTriggerAutoFairy(ref s, ref cold, rules, scratch))
+                return;
+
             if ((s.ActiveHookMask & (ulong)HotHookMask.ShouldDie) != 0)
             {
                 HotHookArgs dieArgs = new()
@@ -1588,19 +1874,19 @@ internal static partial class HotCombatEngine
                     BoolFlag = true,
                 };
                 DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.ShouldDie, ref dieArgs);
-                if (!dieArgs.BoolFlag)
+                if (!dieArgs.BoolFlag && (targetSlot != 0 || s.Player.CurrentHp > 0))
                     return;
             }
-
-            if (targetSlot == 0 && HotPotions.TryTriggerAutoFairy(ref s, rules))
-                return;
         }
 
         if (targetSlot == 0)
         {
+            // STS2 0.114.0 CreatureCmd.cs:753-794: defer RemoveAllPowersAfterDeath & DeactivateHooks while Player.IsAttacking.
+            bool deferPlayerCleanup = IsDeferredDeathCleanupActive(scratch, 0);
             s.Player.CurrentHp = 0;
             s.Player.Flags &= ~HotCreatureFlags.Alive;
-            RemoveAllPowersForOwner(ref s, 0);
+            if (!deferPlayerCleanup)
+                RemoveAllPowersForOwner(ref s, 0);
             s.OrbCount = 0;
             if ((s.CombatFlags & HotCombatFlags.HasOsty) != 0 && (s.Osty.Flags & HotCreatureFlags.Alive) != 0)
             {
@@ -1608,7 +1894,10 @@ internal static partial class HotCombatEngine
                 s.Osty.Flags &= ~HotCreatureFlags.Alive;
                 RemoveAllPowersForOwner(ref s, 1);
             }
-            s.CombatFlags &= ~HotCombatFlags.PlayerHooksActive;
+            if (!deferPlayerCleanup)
+                s.CombatFlags &= ~HotCombatFlags.PlayerHooksActive;
+            else
+                scratch.DeferredDeathCleanupSlotMask |= 1u;
             s.CombatFlags |= HotCombatFlags.IsAboutToLose;
             s.TerminalOutcome = HotCombatOutcome.Defeat;
             s.TerminalTurn = (byte)Math.Clamp(s.PlayerTurnNumber, 0, byte.MaxValue);
@@ -1619,6 +1908,7 @@ internal static partial class HotCombatEngine
 
         if (targetSlot == 1)
         {
+            bool deferOstyCleanup = IsDeferredDeathCleanupActive(scratch, 1);
             int ostyLoss = s.Osty.CurrentHp;
             s.Osty.CurrentHp = 0;
             s.Osty.Flags &= ~HotCreatureFlags.Alive;
@@ -1631,7 +1921,12 @@ internal static partial class HotCombatEngine
                 };
                 DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterHpLost, ref ostyHpArgs);
             }
-            RemoveDeadPetPowers(ref s, rules, ownerSlot: 1, keepPowerId: HotPowerId.DieForYouPower);
+            if (!scratch.NeedsChoice && (s.ActiveHookMask & (ulong)HotHookMask.AfterDeath) != 0)
+                HotFoolTarot.TriggerCompostOnPetDeath(ref s, rules);
+            if (!deferOstyCleanup)
+                RemoveDeadPetPowers(ref s, rules, ownerSlot: 1, keepPowerId: HotPowerId.DieForYouPower);
+            else
+                scratch.DeferredDeathCleanupSlotMask |= 1u << 1;
             HotRegentNecro.OnAnyCreatureDeath(ref s, ref cold, rules);
             s.ActiveHookMask = RecomputeActiveHookMask(in s, rules);
             return;
@@ -1639,6 +1934,7 @@ internal static partial class HotCombatEngine
 
         if (targetSlot == 2)
         {
+            bool deferWuppyCleanup = IsDeferredDeathCleanupActive(scratch, 2);
             int wuppyLoss = s.Wuppy.CurrentHp;
             s.Wuppy.CurrentHp = 0;
             s.Wuppy.Flags &= ~HotCreatureFlags.Alive;
@@ -1651,7 +1947,12 @@ internal static partial class HotCombatEngine
                 };
                 DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterHpLost, ref wuppyHpArgs);
             }
-            RemoveDeadPetPowers(ref s, rules, ownerSlot: 2, keepPowerId: HotPowerId.WuppysLoyaltyPower);
+            if (!scratch.NeedsChoice && (s.ActiveHookMask & (ulong)HotHookMask.AfterDeath) != 0)
+                HotFoolTarot.TriggerCompostOnPetDeath(ref s, rules);
+            if (!deferWuppyCleanup)
+                RemoveDeadPetPowers(ref s, rules, ownerSlot: 2, keepPowerId: HotPowerId.WuppysLoyaltyPower);
+            else
+                scratch.DeferredDeathCleanupSlotMask |= 1u << 2;
             HotRegentNecro.OnAnyCreatureDeath(ref s, ref cold, rules);
             s.ActiveHookMask = RecomputeActiveHookMask(in s, rules);
             return;
@@ -1660,45 +1961,147 @@ internal static partial class HotCombatEngine
         byte enemySlot = (byte)(targetSlot - 3);
         if (enemySlot >= s.EnemyCount)
             return;
+        if (s.Enemies[enemySlot].DeathPhase != HotDeathPhase.None)
+            return;
 
+        bool deferEnemyCleanup = IsDeferredDeathCleanupActive(scratch, targetSlot);
         s.Enemies[enemySlot].Vital.CurrentHp = 0;
         s.Enemies[enemySlot].Vital.Flags &= ~HotCreatureFlags.Alive;
 
-        // Dispatch enemy-specific death effects (Reattach, Adaptable, Infested, Surprise, Stock,
-        // SteamEruption, Explosive, Minion, Queen/Amalgam, Dampen cleanup, roster update).
-        HotMonsters.HandleEnemyDeathEffect(ref s, ref cold, rules, scratch, enemySlot);
+        // STS2 0.114.0 CreatureCmd.cs:738-776 + CombatState.cs:426-490 (IterateHookListeners):
+        // Snapshot ShouldCreatureBeRemovedFromCombatAfterDeath and IsPrimaryEnemy first, then run
+        // Phase 1 Player-side AfterDeath (Player Powers including DampenPower -> Player Relics ->
+        // Player Cards e.g. Melancholy) BEFORE Phase 2 Non-Player AfterDeath (Pets -> Enemies in
+        // roster order with each enemy's Powers in exact s.Powers[] order so e.g. StockPower spawns
+        // before ImpaledPower dislodges arrows -> Monster hooks e.g. Queen -> Dominion), and finally
+        // perform roster removal, power removal, minion cascade kill, and win check.
+        bool shouldRemoveFromCombat = HotMonsters.ShouldEnemyBeRemovedFromCombatAfterDeath(in s, rules, targetSlot);
+        bool isPrimaryEnemy = GetPowerAmountById(in s, rules, targetSlot, HotPowerId.MinionPower) <= 0;
+        ushort deadMonsterDefId = s.Enemies[enemySlot].MonsterDefId;
+        if (HotMonsters.HasPendingDeathContinuationPower(in s, rules, enemySlot))
+            s.Enemies[enemySlot].DeathPhase = HotDeathPhase.PendingDeathContinuation;
 
-        // If SteamEruption revived the enemy (still Alive), do not fire AfterDeath hooks or strip powers.
-        if ((s.Enemies[enemySlot].Vital.Flags & HotCreatureFlags.Alive) != 0)
+        // Phase 1: Player-side AfterDeath (Player Powers -> Player Relics -> Player Cards).
+        HotMonsters.RemoveDampenCaster(ref s, ref cold, rules, enemySlot);
+
+        HotHookArgs deathArgs = new()
         {
+            TargetSlot = targetSlot,
+            ActorSlot = 0,
+            CardIdx = -1,
+            CardDefId = sourceCardDefId,
+            CardUid = sourceCardUid,
+        };
+        if ((s.ActiveHookMask & (ulong)HotHookMask.AfterDeath) != 0 && !scratch.NeedsChoice)
+            DispatchAfterDeathPlayerSide(ref s, ref cold, rules, scratch, ref deathArgs);
+
+        if (scratch.NeedsChoice)
+        {
+            // Choice pause (e.g. GremlinHorn draw -> shuffle -> Stratagem): clear transient marker
+            // and exit cleanly without falling through into post-AfterDeath cleanup.
+            if (s.Enemies[enemySlot].DeathPhase == HotDeathPhase.PendingDeathContinuation)
+                s.Enemies[enemySlot].DeathPhase = HotDeathPhase.None;
+            return;
+        }
+
+        // Card-level AfterDeath (Melancholy: -1 cost on any creature death where !wasRemovalPrevented).
+        HotRegentNecro.OnAnyCreatureDeath(ref s, ref cold, rules);
+
+        // Phase 2: Non-player AfterDeath in exact CombatState.IterateHookListeners order
+        // (Pets -> ActiveEnemyRoster powers in s.Powers[] order -> Monster hooks -> Dominion).
+        DispatchAfterDeathNonPlayerAndDominion(ref s, ref cold, rules, scratch, ref deathArgs, deadMonsterDefId);
+
+        if (scratch.NeedsChoice)
+        {
+            if (s.Enemies[enemySlot].DeathPhase == HotDeathPhase.PendingDeathContinuation)
+                s.Enemies[enemySlot].DeathPhase = HotDeathPhase.None;
+            return;
+        }
+
+        if (s.Enemies[enemySlot].DeathPhase == HotDeathPhase.PendingDeathContinuation)
+            s.Enemies[enemySlot].DeathPhase = HotDeathPhase.None;
+
+        // WaterfallGiant SteamEruptionPower revives the enemy into AboutToBlow (still Alive,
+        // preventing removal and combat end).
+        bool deathPrevented = (s.Enemies[enemySlot].Vital.Flags & HotCreatureFlags.Alive) != 0;
+
+        if (deathPrevented)
+        {
+            // STS2 0.115.0 CreatureCmd.cs:765 (if (!flag || creature.IsAlive)): clear post-death powers
+            // immediately when revived into Alive instead of deferring across an active attack/move.
+            HotMonsters.RemovePowersAfterDeath(ref s, rules, targetSlot, removeAllBecauseDeparted: false);
             s.ActiveHookMask = RecomputeActiveHookMask(in s, rules);
             return;
         }
 
-        // Dispatch AfterDeath hooks for player relics (e.g. GremlinHorn, BookRepairKnife) and powers
-        // while dead enemy powers (e.g. ImpaledPower) are still readable.
-        if ((s.ActiveHookMask & (ulong)HotHookMask.AfterDeath) != 0 && !scratch.NeedsChoice)
+        // Idempotent cleanup for any applier-linked debuffs whose applier just died.
+        HotMonsters.CleanupApplierLinkedDebuffs(ref s, rules, targetSlot);
+
+        bool isNowReviving = s.Enemies[enemySlot].DeathPhase == HotDeathPhase.Reviving;
+        bool removeFromRoster = shouldRemoveFromCombat && !isNowReviving;
+        if (removeFromRoster && !deferEnemyCleanup)
         {
-            HotHookArgs deathArgs = new()
-            {
-                TargetSlot = targetSlot,
-                ActorSlot = 0,
-            };
-            DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterDeath, ref deathArgs);
+            s.Enemies[enemySlot].Vital.Flags &= ~(HotCreatureFlags.Alive | HotCreatureFlags.ActiveInRoster);
+            HotMonsters.RemoveFromActiveEnemyRoster(ref s, enemySlot);
         }
 
-        // Remove permanently dead enemy's removable powers (HotMonsters leaves them intact until AfterDeath finishes;
-        // if enemy stays in ActiveEnemyRoster e.g. ReattachPower/AdaptablePower/PainfulStabs, preserve non-removable death powers).
-        // Per 0.113.1 AfterRemoved semantics: only clear Tainted if VitalSparkPower was actually removed from this dead enemy.
-        // GalvanicPower has NO AfterRemoved (Galvanized persists), and SmoggyPower clears Smog only at player AfterSideTurnEnd.
-        if (s.Enemies[enemySlot].DeathPhase != HotDeathPhase.Reviving)
+        if (!isNowReviving)
+            s.Enemies[enemySlot].DeathPhase = HotDeathPhase.PermanentlyDead;
+
+        if (deferEnemyCleanup)
         {
+            // STS2 0.114.0 CreatureCmd.cs:753-770 / AttackCommand.cs:552-565 / MonsterModel.cs:458-469:
+            // defer roster removal and RemoveAllPowersAfterDeath until AttackCommand.Execute / PerformMove completes.
+            if (targetSlot < 32)
+                scratch.DeferredDeathCleanupSlotMask |= 1u << targetSlot;
+        }
+        else if (isNowReviving)
+        {
+            HotMonsters.RemovePowersAfterDeath(ref s, rules, targetSlot, removeAllBecauseDeparted: false);
+        }
+        else
+        {
+            // Remove dead enemy's removable powers AFTER AfterDeath finishes (CreatureCmd.cs:763-770).
+            // Per 0.114.0 AfterRemoved semantics: only clear Tainted if VitalSparkPower was actually removed.
             bool removedVitalSpark = RemoveDeadEnemyPowers(ref s, rules, enemySlot, targetSlot);
             if (removedVitalSpark)
                 HotMonsters.ClearCardAffliction(ref s, rules, HotAfflictionId.Tainted);
         }
 
         s.ActiveHookMask = RecomputeActiveHookMask(in s, rules);
+
+        // MinionPower cascade kill (CreatureCmd.cs:771-776): if a primary enemy died and only living
+        // minions remain (no living or reviving primary enemy).
+        if (isPrimaryEnemy && !HasAnyLivingOrRevivingPrimaryEnemy(in s, rules))
+        {
+            for (int e = 0; e < s.EnemyCount; e++)
+            {
+                if (e != enemySlot && s.Enemies[e].DeathPhase == HotDeathPhase.Reviving)
+                    s.Enemies[e].DeathPhase = HotDeathPhase.PermanentlyDead;
+            }
+
+            Span<byte> minionsToKill = stackalloc byte[HotLimits.MaxEnemies];
+            int minionCount = 0;
+            for (int r = 0; r < s.RosterCount; r++)
+            {
+                byte other = s.ActiveEnemyRoster[r];
+                if (other == enemySlot)
+                    continue;
+                if ((s.Enemies[other].Vital.Flags & HotCreatureFlags.Alive) != 0)
+                    minionsToKill[minionCount++] = other;
+            }
+
+            for (int m = 0; m < minionCount; m++)
+            {
+                byte mSlot = minionsToKill[m];
+                if ((s.Enemies[mSlot].Vital.Flags & HotCreatureFlags.Alive) != 0)
+                {
+                    KillCreature(ref s, ref cold, rules, scratch, (byte)(3 + mSlot), force: false, sourceCardDefId: sourceCardDefId, sourceCardUid: sourceCardUid);
+                    if (scratch.NeedsChoice)
+                        return;
+                }
+            }
+        }
 
         if (!HasAnyPrimaryEnemyAliveOrReviving(in s, rules)
             && (s.Player.Flags & HotCreatureFlags.Alive) != 0
@@ -1718,7 +2121,7 @@ internal static partial class HotCombatEngine
             HotCreatureFlags flags = s.Enemies[e].Vital.Flags;
             bool aliveInRoster = (flags & (HotCreatureFlags.Alive | HotCreatureFlags.ActiveInRoster))
                 == (HotCreatureFlags.Alive | HotCreatureFlags.ActiveInRoster);
-            bool reviving = s.Enemies[e].DeathPhase == HotDeathPhase.Reviving;
+            bool reviving = s.Enemies[e].DeathPhase is HotDeathPhase.Reviving or HotDeathPhase.PendingDeathContinuation;
             if (!aliveInRoster && !reviving)
                 continue;
             if (minionDefId == 0 || GetPowerAmount(in s, (byte)(3 + e), minionDefId) <= 0)
@@ -1782,7 +2185,6 @@ internal static partial class HotCombatEngine
                 or HotPowerId.DieForYouPower
                 or HotPowerId.IllusionPower
                 or HotPowerId.MinionPower
-                or HotPowerId.PainfulStabsPower
                 or HotPowerId.ReattachPower
                 or HotPowerId.SteamEruptionPower;
             if (keep)
@@ -1870,6 +2272,25 @@ internal static partial class HotCombatEngine
             && rules.Afflictions[card.AfflId].AfflictionId == HotAfflictionId.Hexed)
         {
             return GetPowerAmountById(in s, rules, 0, HotPowerId.HexPower) > 0;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Exact STS2 0.113.1 global+local Retain check (<c>CardModel.Keywords.Contains(Retain)</c>):
+    /// true when the card has local <c>Retain</c> OR carries <c>CardTag.Shiv</c> while player has
+    /// <c>PhantomBladesPower</c> (<c>PhantomBladesPower.TryModifyKeywordsInCombat</c>, never mutating <c>LocalKeywordsMask</c>).
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool HasEffectiveRetainKeyword(in CombatHotState s, in HotCard card, HotRules rules)
+    {
+        if ((card.LocalKeywordsMask & HotCardKeywordMask.Retain) != 0)
+            return true;
+        if (card.CardDefId > 0
+            && card.CardDefId < rules.Cards.Length
+            && rules.Cards[card.CardDefId].IsShivTag)
+        {
+            return GetPowerAmountById(in s, rules, 0, HotPowerId.PhantomBladesPower) > 0;
         }
         return false;
     }

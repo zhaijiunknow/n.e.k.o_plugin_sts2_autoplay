@@ -54,4 +54,32 @@ Check(GameApiCompat.MelodyCardsPlayedThisTurn(me) == 2,
     "exclude teammate, previous turn, non-melody and unfinished plays");
 history.CardPlaysFinished.Add(Play(me, 2, CardTag.Ki));
 Check(GameApiCompat.MelodyCardsPlayedThisTurn(me) == 3, "all melody tags recognized");
+var run = new MegaCrit.Sts2.Core.Runs.RunState();
+var target = new MegaCrit.Sts2.Core.Entities.Creatures.Creature();
+var dealer = new MegaCrit.Sts2.Core.Entities.Creatures.Creature();
+var hp = GameApiCompat.ModifyHpLost(run, null, target, 9m,
+    MegaCrit.Sts2.Core.ValueProps.ValueProp.Move, dealer, card,
+    MegaCrit.Sts2.Core.Hooks.HpLossHookPhase.BeforeOsty, out var modifiers);
+Check(hp == 4.5m, "hook result preserves decimal precision");
+Check(MegaCrit.Sts2.Core.Hooks.Hook.Calls == 1, "hook invoked exactly once");
+Check(modifiers.Single() == MegaCrit.Sts2.Core.Hooks.Hook.Modifier, "out modifiers preserved");
+Check(MegaCrit.Sts2.Core.Hooks.Hook.Phase == MegaCrit.Sts2.Core.Hooks.HpLossHookPhase.BeforeOsty, "phase forwarded");
+Check(MegaCrit.Sts2.Core.Hooks.Hook.Arguments.SequenceEqual(new object?[] {
+    run, null, target, MegaCrit.Sts2.Core.ValueProps.ValueProp.Move, dealer, card }), "arguments forwarded intact");
+#if !LEGACY_API
+Check(MegaCrit.Sts2.Core.Hooks.Hook.Timing == MegaCrit.Sts2.Core.Entities.Creatures.DamagePreviewTiming.None,
+    "observation uses actual-damage timing, not poison preview");
+#endif
+var held = MegaCrit.Sts2.Core.Commands.MelodyCmd.Held;
+held[me] = [CardTag.Wah, CardTag.Cho, CardTag.Ki];
+held[teammate] = [CardTag.Ki];
+Check(GameApiCompat.HasWahMelody(me) && GameApiCompat.HasChoMelody(me) && GameApiCompat.HasKiMelody(me), "all melody delegates bind");
+Check(GameApiCompat.MelodyCount(me) == 3, "melody count delegates bind");
+held[me].Clear();
+Check(!GameApiCompat.HasWahMelody(me) && !GameApiCompat.HasChoMelody(me) && !GameApiCompat.HasKiMelody(me), "reset is reflected despite historical plays");
+Check(GameApiCompat.MelodyCount(me) == 0, "reset clears held count");
+Check(GameApiCompat.MelodyCardsPlayedThisTurn(me) == 3, "reset does not erase finished-play feature");
+Check(GameApiCompat.HasKiMelody(teammate), "local reset does not affect teammate");
+held[me].Add(CardTag.Wah);
+Check(GameApiCompat.MelodyCount(me) == 1 && GameApiCompat.HasWahMelody(me), "reacquired melody is reflected");
 Console.WriteLine($"ALL PASS ({assertions} compatibility assertions)");

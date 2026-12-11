@@ -9,10 +9,10 @@
 
   "upstream": {
     "repository": "https://github.com/Torch1230/CombatSolver",
-    "expected_version": "1.0.0",
-    "expected_commit": "1ca3d6ce",
-    "expected_commit_note": "同步时上游 main 的 HEAD；1.0.0 当时尚未打标签、也未发布到创意工坊（工坊版本为 0.51.9）。上游检出不做任何修改；nekospire 自己的行为补丁见 local_patches。",
-    "min_game_version": "0.113.0",
+    "expected_version": "1.1.1",
+    "expected_commit": "4b70ef5ff87470330bbbf91f0f97975ac019c5eb",
+    "expected_commit_note": "Pinned official v1.1.1 release (2026-12-11); local co-op patches replayed by vendor_local_patches.py.",
+    "min_game_version": "0.115.0",
     "license": "MIT",
     "license_holders": [
       "Copyright (c) 2026 Torch1230 and contributors",
@@ -20,7 +20,7 @@
     ],
     "architecture": "HotKernel（纯值战斗内核）+ HotSearch；旧的 Engine/InCombat 镜像、Prediction 补偿层、CombatBeamSolver 已被上游整体删除",
     "architecture_doc": "docs/ARCHITECTURE.md",
-    "previous_vendored_version": "0.50.1"
+    "previous_vendored_version": "1.0.0"
   },
 
   "local": {

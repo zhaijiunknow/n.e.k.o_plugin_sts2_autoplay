@@ -12,7 +12,7 @@ namespace NekoComm.Game;
 /// 0.113.1 training engine does. Probe once, preserving either runtime's semantics without
 /// binding the mod to members/types absent in the other assembly.
 /// </summary>
-internal static class GameApiCompat
+internal static partial class GameApiCompat
 {
     private static readonly PropertyInfo? DestroyAfterImpaledProperty =
         typeof(ArrowSlot).GetProperty("DestroyAfterImpaled", BindingFlags.Public | BindingFlags.Instance);

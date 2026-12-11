@@ -1021,14 +1021,28 @@ class PlannerChoicesMixin:
         ★变换屏（`selection.kind == "deck_transform_select"`）**不走删牌启发式** ——
         两者最优语义相反，详见 `_preferred_transform_option` 的说明。
         """
-        pending = context.get("pending_card_choice_id") if isinstance(context, dict) else None
+        pending = context.get("pending_card_choice_ids") if isinstance(context, dict) else None
+        if not isinstance(pending, list) or not pending:
+            legacy = context.get("pending_card_choice_id") if isinstance(context, dict) else None
+            pending = [str(legacy)] if legacy else []
         if pending:
             payload = summary_context.get("payload") if isinstance(summary_context.get("payload"), dict) else {}
             cards = payload.get("selection_cards") if isinstance(payload.get("selection_cards"), list) else []
-            for i, card in enumerate(cards):
-                if isinstance(card, dict) and str(card.get("card_id") or "") == str(pending):
+            # Match each occurrence separately: [Strike, Strike] means two different cards.
+            # Planning is read-only; only successful dispatch updates _selection_pressed.
+            assigned: set[int] = set()
+            for card_id in pending:
+                for i, card in enumerate(cards):
+                    if not isinstance(card, dict) or str(card.get("card_id") or "") != card_id:
+                        continue
                     idx = self._safe_int(card.get("index"))
-                    return idx if idx is not None else i
+                    idx = idx if idx is not None else i
+                    if idx in assigned:
+                        continue
+                    assigned.add(idx)
+                    if idx not in self._selection_pressed:
+                        return idx
+                    break
         if self._is_transform_selection(summary_context):
             return self._preferred_transform_option(summary_context, preferences)
         # ★★ 升级屏必须**先于**删牌启发式分流（2026-10-18 实机缺陷）：
