@@ -213,7 +213,12 @@ def test_catgirl_llm_async_falls_back_when_llm_produces_nothing() -> None:
 
 
 @pytest.mark.unit
-def test_build_messages_prompt() -> None:
+def test_build_messages_prompt(monkeypatch) -> None:
+    import plugin.plugins.sts2_autoplay.catgirl_llm as m
+
+    # Prompt formatting must not initialize/migrate the host's real user data.
+    config = SimpleNamespace(get_character_data=lambda: ("", "", None, None, None, {}))
+    monkeypatch.setattr(m, "get_config_manager", lambda: config)
     gen = CatgirlCommentGenerator(DummyLogger())
     messages = gen._build_messages(summary_text="当前局势偏危险", summary_kind="combat", payload={})
     assert messages[0]["role"] == "system"
