@@ -12,6 +12,10 @@ permissions:
 
 jobs:
   verify:
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     uses: Project-N-E-K-O/N.E.K.O/.github/workflows/plugin-market-verify.yml@main
     with:
       plugin-id: sts2_autoplay
